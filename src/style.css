@@ -1,0 +1,152 @@
+:root {
+  --postbird-sidebar-surface: mix(var(--window-bg-color), var(--window-fg-color), .028);
+  --postbird-divider: alpha(var(--window-fg-color), .10);
+  --postbird-muted: alpha(var(--window-fg-color), .70);
+  --postbird-hover: alpha(var(--window-fg-color), .07);
+  --postbird-selection: alpha(var(--accent-bg-color), .24);
+  --postbird-accent-text: mix(var(--window-fg-color), var(--accent-bg-color), .28);
+}
+
+.postbird-header {
+  min-height: 48px;
+  background-color: var(--headerbar-bg-color);
+  border-bottom: 1px solid alpha(var(--window-fg-color), .08);
+}
+.postbird-sidebar, .postbird-mailbox-split { background-color: var(--postbird-sidebar-surface); }
+.postbird-mailbox-split { font-size: .92em; }
+.postbird-sidebar .postbird-sidebar-name { font-weight: 400; }
+.postbird-sidebar-heading {
+  margin: 4px 4px 1px;
+  letter-spacing: .08em;
+}
+.postbird-sidebar .dim-label, .postbird-sidebar-heading,
+.postbird-sidebar spinner, .postbird-list-panel .dim-label,
+.postbird-reader .dim-label {
+  color: var(--postbird-muted);
+  opacity: 1;
+}
+.postbird-sidebar separator { background-color: var(--postbird-divider); margin: 5px 2px; }
+.postbird-account { margin-top: 2px; }
+.postbird-account-folders { margin: 2px 0 4px 8px; }
+.postbird-folder { min-height: 28px; padding: 2px 4px; border-radius: 7px; }
+.postbird-folder:hover { background-color: var(--postbird-hover); }
+.postbird-folder.active {
+  background-color: var(--postbird-selection);
+  color: var(--postbird-accent-text);
+}
+.postbird-favorite-row.drop-before { box-shadow: inset 0 2px var(--accent-bg-color); }
+.postbird-favorite-row.drop-after { box-shadow: inset 0 -2px var(--accent-bg-color); }
+.postbird-favorite { min-width: 24px; padding: 0; opacity: .72; }
+.postbird-unread-badge {
+  background-color: var(--postbird-selection);
+  color: var(--postbird-accent-text);
+  border-radius: 99px;
+  padding: 1px 6px;
+  font-weight: bold;
+  font-size: .85em;
+}
+
+.postbird-mailbox-split > separator, .postbird-message-split > separator {
+  min-width: 3px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: inset 1px 0 var(--postbird-divider);
+}
+.postbird-mailbox-split > separator:hover, .postbird-message-split > separator:hover {
+  background-color: var(--postbird-hover);
+}
+.postbird-message-split, .postbird-list-panel { background-color: var(--window-bg-color); }
+.postbird-list-panel .navigation-sidebar { background: transparent; }
+.postbird-list-panel row {
+  background: transparent;
+  color: var(--window-fg-color);
+  border-radius: 7px;
+}
+.postbird-list-panel row:hover { background-color: var(--postbird-hover); }
+.postbird-list-panel row:selected { background-color: var(--postbird-selection); }
+.postbird-list-panel .postbird-unread-dot {
+  min-width: 11px;
+  color: var(--postbird-accent-text);
+  font-size: 11px;
+}
+.postbird-list-panel row.accent .postbird-row-subject { font-weight: 700; }
+
+.postbird-reader, .postbird-conversation-body { background-color: var(--window-bg-color); }
+.postbird-reader .postbird-message-title { font-size: 18px; font-weight: 700; }
+.postbird-reader .postbird-part-trigger { min-width: 20px; min-height: 0; padding: 0; }
+.postbird-reader .postbird-part-trigger > button {
+  min-width: 0; min-height: 0; padding: 0; border: 0; box-shadow: none; background: transparent;
+}
+.postbird-reader .postbird-message-action { min-width: 20px; min-height: 0; padding: 0; box-shadow: none; }
+.postbird-reader .message-section {
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--postbird-divider);
+  border-radius: 0;
+  box-shadow: none;
+  transition: none;
+}
+expander-widget.message-section > box > title { padding: 6px 8px; }
+expander-widget.message-section > box > title > expander { margin-right: 6px; }
+.postbird-reader .postbird-history-toggle {
+  background-color: var(--postbird-hover);
+  color: var(--postbird-accent-text);
+  border-radius: 8px;
+  margin: 3px 0;
+  min-height: 32px;
+}
+.postbird-reader .postbird-history-toggle:hover { background-color: var(--postbird-selection); }
+.postbird-action-group { background-color: var(--postbird-hover); border-radius: 8px; padding: 2px; }
+.postbird-action-group button { min-width: 34px; min-height: 30px; }
+.postbird-actions { margin-bottom: 11px; }
+
+/* Compose fields and the WebKit editor sit on the same light paper surface. */
+.postbird-compose {
+  --window-bg-color: #fff;
+  --window-fg-color: #242428;
+  --view-bg-color: var(--window-bg-color);
+  --view-fg-color: var(--window-fg-color);
+  --dialog-bg-color: var(--window-bg-color);
+  --dialog-fg-color: var(--window-fg-color);
+  --headerbar-bg-color: #f4f4f6;
+  --headerbar-fg-color: var(--window-fg-color);
+  --headerbar-backdrop-color: var(--headerbar-bg-color);
+  --card-bg-color: var(--window-bg-color);
+  --card-fg-color: var(--window-fg-color);
+  --popover-bg-color: var(--window-bg-color);
+  --popover-fg-color: var(--window-fg-color);
+  --border-color: #dedde1;
+  --accent-bg-color: #1c5aab;
+  --accent-fg-color: #fff;
+  --accent-color: var(--accent-bg-color);
+  color: var(--window-fg-color);
+}
+.postbird-compose textview, .postbird-compose textview text {
+  background: var(--view-bg-color);
+  color: var(--view-fg-color);
+  caret-color: var(--view-fg-color);
+}
+.postbird-compose entry, .postbird-compose dropdown > button {
+  background: var(--headerbar-bg-color);
+  color: var(--window-fg-color);
+  caret-color: var(--window-fg-color);
+}
+.postbird-compose textview text selection, .postbird-compose entry selection {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.postbird-compose .dim-label { color: #62626b; opacity: 1; }
+.postbird-contact-popup { background: transparent; }
+.postbird-contact-popup > contents {
+  background: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  padding: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+.postbird-contact-list { background: transparent; color: var(--popover-fg-color); }
+.postbird-contact-list row { padding: 8px 10px; border-radius: 6px; }
+.postbird-contact-list row:hover { background-color: var(--headerbar-bg-color); }
+.postbird-contact-list row:selected { background-color: alpha(var(--accent-bg-color), .16); }
+.postbird-contact-list .postbird-contact-email { color: #62626b; font-size: .9em; }

@@ -1598,6 +1598,7 @@ name = "postbird"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "async-lock",
  "base64 0.22.1",
  "chrono",
  "directories",

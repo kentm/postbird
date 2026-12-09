@@ -17,6 +17,8 @@ const KEYRING_SERVICE: &str = "io.github.postbird.Mail";
 pub struct Account {
     pub email: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sender_name: String,
     pub kind: AccountKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goa_id: Option<String>,
@@ -58,7 +60,7 @@ impl AccountStore {
     }
 
     #[cfg(test)]
-    fn at(config_dir: PathBuf) -> Result<Self> {
+    pub(crate) fn at(config_dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&config_dir)?;
         Ok(Self { config_dir })
     }
@@ -93,6 +95,7 @@ impl AccountStore {
         }
         if let Ok(existing) = self.account(&account.email) {
             account.aliases = existing.aliases;
+            account.sender_name = existing.sender_name;
         }
         keyring::Entry::new(KEYRING_SERVICE, &account.email)?.set_password(password)?;
         self.upsert_account(account)
@@ -111,6 +114,7 @@ impl AccountStore {
         }
         if let Ok(existing) = self.account(&account.email) {
             account.aliases = existing.aliases;
+            account.sender_name = existing.sender_name;
         }
         self.upsert_account(account)
     }
@@ -124,6 +128,15 @@ impl AccountStore {
             accounts.sort_by_key(|item| item.email.to_lowercase());
         }
         self.write_json("accounts.json", &accounts)
+    }
+
+    pub fn set_sender_name(&self, email: &str, name: &str) -> Result<()> {
+        if name.chars().any(char::is_control) {
+            bail!("The From name cannot contain line breaks or control characters");
+        }
+        let mut account = self.account(email)?;
+        account.sender_name = name.trim().to_owned();
+        self.upsert_account(account)
     }
 
     pub fn set_aliases(&self, email: &str, aliases: &[String]) -> Result<Vec<String>> {
@@ -208,6 +221,7 @@ mod tests {
                 "accounts.json",
                 &[Account {
                     aliases: Vec::new(),
+                    sender_name: String::new(),
                     email: "person@example.com".into(),
                     display_name: "Person".into(),
                     kind: AccountKind::GmailAppPassword,
@@ -247,6 +261,11 @@ mod tests {
         assert!(
             accounts
                 .iter()
+                .all(|account| account.sender_name.is_empty())
+        );
+        assert!(
+            accounts
+                .iter()
                 .any(|account| account.kind == AccountKind::GnomeOnlineAccounts)
         );
         assert!(
@@ -273,6 +292,7 @@ mod tests {
             kind: AccountKind::GnomeOnlineAccounts,
             goa_id: Some("goa-1".into()),
             aliases: Vec::new(),
+            sender_name: String::new(),
         };
         store.save_goa_account(account.clone()).unwrap();
         let other = Account {
@@ -338,6 +358,68 @@ mod tests {
     }
 
     #[test]
+    fn sender_names_are_per_account_and_survive_reconnection() {
+        let directory =
+            std::env::temp_dir().join(format!("postbird-sender-name-test-{}", std::process::id()));
+        let store = AccountStore::at(directory.clone()).unwrap();
+        let account = Account {
+            email: "person@example.com".into(),
+            display_name: "person@example.com (GOA)".into(),
+            sender_name: String::new(),
+            kind: AccountKind::GnomeOnlineAccounts,
+            goa_id: Some("goa-1".into()),
+            aliases: Vec::new(),
+        };
+        store.save_goa_account(account.clone()).unwrap();
+        store
+            .save_goa_account(Account {
+                email: "other@example.com".into(),
+                ..account.clone()
+            })
+            .unwrap();
+        store
+            .set_sender_name(&account.email, "  Zoë Example  ")
+            .unwrap();
+        store
+            .set_sender_name("other@example.com", "Other Name")
+            .unwrap();
+        store
+            .set_aliases(&account.email, &["alias@example.com".into()])
+            .unwrap();
+        store.save_goa_account(account.clone()).unwrap();
+        let reopened = AccountStore::at(directory.clone()).unwrap();
+        let saved = reopened.account(&account.email).unwrap();
+        assert_eq!(saved.sender_name, "Zoë Example");
+        assert_eq!(saved.display_name, account.display_name);
+        assert_eq!(saved.aliases, ["alias@example.com"]);
+        for invalid in [
+            "Name\r\nBcc: other@example.com",
+            "Name\n",
+            "\tName",
+            "Name\0",
+        ] {
+            assert!(store.set_sender_name(&account.email, invalid).is_err());
+            assert_eq!(
+                store.account(&account.email).unwrap().sender_name,
+                "Zoë Example"
+            );
+        }
+        store.set_sender_name(&account.email, "   ").unwrap();
+        assert!(
+            reopened
+                .account(&account.email)
+                .unwrap()
+                .sender_name
+                .is_empty()
+        );
+        assert_eq!(
+            reopened.account("other@example.com").unwrap().sender_name,
+            "Other Name"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn goa_account_saves_only_its_account_id() {
         let directory = std::env::temp_dir().join(format!(
             "postbird-goa-test-{}-{}",
@@ -351,6 +433,7 @@ mod tests {
         store
             .save_goa_account(Account {
                 aliases: Vec::new(),
+                sender_name: String::new(),
                 email: "person@example.com".into(),
                 display_name: "person@example.com (GOA)".into(),
                 kind: AccountKind::GnomeOnlineAccounts,

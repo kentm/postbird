@@ -120,17 +120,27 @@ impl ForwardedAttachment {
     }
 }
 
-pub(crate) fn encode_message(email: &str, message: &ComposeMessage) -> Result<String> {
+pub(crate) fn encode_message(
+    email: &str,
+    message: &ComposeMessage,
+    sender_name: &str,
+) -> Result<String> {
+    anyhow::ensure!(
+        !sender_name.chars().any(char::is_control),
+        "The From name cannot contain line breaks or control characters"
+    );
+    let sender_name = sender_name.trim();
     let mut builder = MimeMessage::builder()
         .keep_bcc()
-        .from(
+        .from(Mailbox::new(
+            (!sender_name.is_empty()).then(|| sender_name.to_owned()),
             message
                 .from
                 .as_deref()
                 .unwrap_or(email)
-                .parse::<Mailbox>()
+                .parse::<lettre::Address>()
                 .context("invalid sender address")?,
-        )
+        ))
         .subject(&message.subject);
     if !message.to.trim().is_empty() {
         for recipient in message
@@ -710,7 +720,7 @@ mod tests {
         };
         let mime = |message: &ComposeMessage| {
             String::from_utf8(
-                decode_attachment_data(&encode_message("sender@example.com", message).unwrap())
+                decode_attachment_data(&encode_message("sender@example.com", message, "").unwrap())
                     .unwrap(),
             )
             .unwrap()
@@ -757,8 +767,9 @@ mod tests {
                 data: (&b"original image bytes"[..]).into(),
             }],
         };
-        let raw = decode_attachment_data(&encode_message("sender@example.com", &message).unwrap())
-            .unwrap();
+        let raw =
+            decode_attachment_data(&encode_message("sender@example.com", &message, "").unwrap())
+                .unwrap();
         // Parse independently with the same standard MIME parser used by the IMAP backend.
         let mut parser = Command::new("python3").args(["-c", r#"
 import email, email.policy, json, sys
@@ -824,7 +835,7 @@ print(json.dumps({
                 },
             ],
         };
-        let raw = encode_message("sender@example.com", &message).unwrap();
+        let raw = encode_message("sender@example.com", &message, "").unwrap();
         let mime = String::from_utf8(decode_attachment_data(&raw).unwrap()).unwrap();
         assert!(mime.contains("multipart/mixed"));
         assert!(mime.contains("multipart/alternative"));

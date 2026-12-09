@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 adw = { package = "libadwaita", version = "0.8", features = ["v1_7"] }
 anyhow = "1.0"
+async-lock = "3.4"
 base64 = "0.22"
 chrono = "0.4"
 directories = "6.0"

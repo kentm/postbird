@@ -8,7 +8,6 @@ mod mailbox_sync;
 mod mailto;
 mod preferences;
 mod rich_editor;
-mod theme;
 mod ui;
 
 use adw::prelude::*;
@@ -20,7 +19,11 @@ fn main() -> adw::glib::ExitCode {
         .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_startup(|_| theme::install_omarchy_integration());
+    app.connect_startup(|app| {
+        app.style_manager()
+            .set_color_scheme(adw::ColorScheme::PreferDark);
+        ui::install_visual_style();
+    });
     app.connect_activate(|app| {
         if let Some(window) = app.active_window() {
             window.present();

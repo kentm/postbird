@@ -102,6 +102,13 @@ indexed at startup, and Inbox sync updates the index. Type a name or email addre
 in To, Cc, or Bcc to select a suggestion. Contacts remain local, are separate for
 each account, and are removed when that account is removed from Postbird.
 
+## Sender names
+
+In **Settings → Accounts**, select **From name** beside an account, enter the
+name recipients should see, and save. The name applies to that account and its
+aliases for new messages, replies, forwards, and drafts when saved or sent.
+Each account can have its own name. Leave it blank to send only the email address.
+
 ## Sending aliases
 
 In **Settings → Accounts**, select **Aliases** beside an account. Enter one

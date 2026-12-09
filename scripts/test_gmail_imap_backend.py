@@ -13,6 +13,23 @@ import gmail_imap_backend as backend
 
 
 class GmailImapBackendTests(unittest.TestCase):
+    @patch("gmail_imap_backend.mailbox_name", return_value="All Mail")
+    @patch("gmail_imap_backend.connect_imap")
+    def test_star_and_unstar_use_writable_mailbox_and_flagged_uid_store(self, connect, _mailbox):
+        connection = connect.return_value
+        connection.select.return_value = ("OK", [b"1"])
+        for starred, action in [(True, "+FLAGS.SILENT"), (False, "-FLAGS.SILENT")]:
+            with self.subTest(starred=starred):
+                connection.reset_mock()
+                connection.uid.side_effect = [("OK", [b"42"]), ("OK", [b""])]
+                backend.dispatch({"operation": "set_starred", "id": "123", "value": starred})
+                connection.select.assert_called_once_with("All Mail", readonly=False)
+                self.assertEqual(connection.uid.call_args_list, [
+                    unittest.mock.call("SEARCH", None, "X-GM-MSGID", "123"),
+                    unittest.mock.call("STORE", b"42", action, "(\\Flagged)"),
+                ])
+                connection.logout.assert_called_once()
+
     @patch("gmail_imap_backend.list_threads")
     @patch("gmail_imap_backend.connect_imap")
     def test_recent_and_unread_folder_lists_share_one_connection(self, connect, list_threads):
@@ -347,28 +364,42 @@ class GmailImapBackendTests(unittest.TestCase):
         connection.select.assert_not_called()
         connection.uid.assert_not_called()
 
-    def test_new_mail_poll_fetches_only_new_unread_headers(self):
+    def test_new_mail_poll_returns_openable_messages_for_new_unread_inbox_uids(self):
         connection = MagicMock()
         connection.status.return_value = ("OK", [b'"INBOX" (UIDVALIDITY 9 UIDNEXT 12)'])
         connection.select.return_value = ("OK", [b"12"])
+        connection.response.return_value = ("UIDVALIDITY", [b"9"])
         connection.uid.side_effect = [
             ("OK", [b"10 11"]),
             ("OK", [
                 (b"1 (UID 10 X-GM-MSGID 101 X-GM-THRID 201 FLAGS ())",
-                 b"From: Ada <ada@example.com>\r\nSubject: Hello\r\n\r\n"),
+                 b"From: Ada <ada@example.com>\r\nSubject: Hello\r\n\r\nInbox body"),
                 (b"2 (UID 11 X-GM-MSGID 102 X-GM-THRID 202 FLAGS (\\Seen))",
                  b"From: Read <read@example.com>\r\nSubject: Already read\r\n\r\n"),
             ]),
         ]
         result = backend.poll_new_mail(connection, {"cursor": {"uidvalidity": 9, "uidnext": 10}})
-        self.assertEqual(result, {
-            "cursor": {"uidvalidity": 9, "uidnext": 12},
-            "messages": [{"id": "101", "thread_id": "201", "sender": "Ada <ada@example.com>", "subject": "Hello"}],
-        })
+        self.assertEqual(result["cursor"], {"uidvalidity": 9, "uidnext": 12})
+        message, = result["messages"]
+        self.assertEqual(message["id"], "101")
+        self.assertEqual(message["threadId"], "201")
+        self.assertEqual(message["labelIds"], ["UNREAD", "INBOX"])
+        self.assertEqual(backend.decoded(message["payload"]["body"]["data"]), b"Inbox body")
         self.assertEqual(connection.uid.call_args_list[0].args,
                          ("SEARCH", None, "UNSEEN", "UID", "10:11"))
-        self.assertIn("BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]",
-                      connection.uid.call_args_list[1].args[2])
+        command, uid_set, fields = connection.uid.call_args_list[1].args
+        self.assertEqual((command, uid_set), ("FETCH", "10,11"))
+        self.assertIn("BODY.PEEK[]", fields)
+        connection.select.assert_called_once_with("INBOX", readonly=True)
+
+    def test_new_mail_poll_rejects_uidvalidity_change_between_status_and_select(self):
+        connection = MagicMock()
+        connection.status.return_value = ("OK", [b'"INBOX" (UIDVALIDITY 9 UIDNEXT 12)'])
+        connection.select.return_value = ("OK", [b"12"])
+        connection.response.return_value = ("UIDVALIDITY", [b"10"])
+        with self.assertRaisesRegex(RuntimeError, "UID validity changed"):
+            backend.poll_new_mail(connection, {"cursor": {"uidvalidity": 9, "uidnext": 10}})
+        connection.uid.assert_not_called()
 
     def test_new_mail_poll_rebaselines_when_uidvalidity_changes(self):
         connection = MagicMock()

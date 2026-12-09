@@ -352,8 +352,8 @@ def fetch_messages(connection, uid_set, inline_attachments=False, mailbox_label=
             message = message_from_row(row, inline_attachments)
             # Gmail can omit the selected mailbox from X-GM-LABELS. Drafts
             # saved by other clients may also lack the IMAP \\Draft flag.
-            # Membership in the actual Drafts or Trash mailbox is authoritative.
-            if mailbox_label in ("DRAFT", "TRASH") and mailbox_label not in message["labelIds"]:
+            # Membership in the selected Inbox, Drafts or Trash is authoritative.
+            if mailbox_label in ("INBOX", "DRAFT", "TRASH") and mailbox_label not in message["labelIds"]:
                 message["labelIds"].append(mailbox_label)
             results.append(message)
     return sorted(results, key=lambda item: int(item["internalDate"]))
@@ -480,31 +480,16 @@ def poll_new_mail(connection, request):
         return {"cursor": cursor, "messages": []}
 
     select(connection, "INBOX")
+    selected_validity = connection.response("UIDVALIDITY")[1]
+    if not selected_validity or selected_validity[-1] != validity.encode("ascii"):
+        raise RuntimeError("Inbox UID validity changed during the new mail check")
     new_uids = ids(connection, "UNSEEN", "UID", f'{previous["uidnext"]}:{cursor["uidnext"] - 1}')
     recent_uids = sorted(new_uids, key=int)[-20:]
-    rows = fetch_rows(
-        connection,
-        recent_uids,
-        "(UID X-GM-MSGID X-GM-THRID FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])",
-    )
-    messages = []
-    for meta, raw in rows:
-        flags = re.search(rb"\bFLAGS\s+\(([^)]*)\)", meta, re.I)
-        if flags and b"\\seen" in flags.group(1).lower().split():
-            continue
-        message_id = metadata(meta, b"X-GM-MSGID")
-        thread_id = metadata(meta, b"X-GM-THRID")
-        uid = metadata(meta, b"UID")
-        if not message_id or not thread_id or not uid:
-            raise RuntimeError("Gmail IMAP message identifiers are unavailable")
-        headers = email.message_from_bytes(raw, policy=email.policy.default)
-        messages.append((int(uid), {
-            "id": message_id,
-            "thread_id": thread_id,
-            "sender": " ".join(str(headers.get("From", "")).split()),
-            "subject": " ".join(str(headers.get("Subject", "")).split()),
-        }))
-    return {"cursor": cursor, "messages": [message for _, message in sorted(messages)]}
+    messages = fetch_messages(connection, recent_uids, mailbox_label="INBOX")
+    return {
+        "cursor": cursor,
+        "messages": [message for message in messages if "UNREAD" in message["labelIds"]],
+    }
 
 
 def set_unread_many(connection, request):

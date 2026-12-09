@@ -12,6 +12,7 @@ use std::{
 };
 
 use adw::prelude::*;
+use async_lock::Mutex;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{Datelike, Local};
 use glib::variant::ToVariant;
@@ -24,7 +25,7 @@ use crate::{
     cache::MailCache,
     compose::AttachmentList,
     gmail::{ComposeMessage, ForwardedAttachment, Message, Payload, ThreadRef},
-    mail::{ImapClient, InboxWatch, IncomingMail, MailClient, MailCursor, WatchEvent},
+    mail::{ImapClient, InboxWatch, MailClient, MailCursor, WatchEvent},
     mailbox_sync::{MailboxSync, RECHECK_AFTER, Revision},
     preferences::{FavoriteFolder, UiPreferences},
 };
@@ -70,6 +71,7 @@ struct State {
     notification_cursors: HashMap<String, MailCursor>,
     notification_poll_inflight: HashSet<String>,
     inbox_watches: HashMap<String, InboxWatch>,
+    inbox_refresh_locks: HashMap<String, Arc<Mutex<()>>>,
     mailbox_sync: MailboxSync,
     notification_poll_pending: HashSet<String>,
     notification_generation: u64,
@@ -109,6 +111,7 @@ impl Default for State {
             notification_cursors: HashMap::new(),
             notification_poll_inflight: HashSet::new(),
             inbox_watches: HashMap::new(),
+            inbox_refresh_locks: HashMap::new(),
             mailbox_sync: MailboxSync::default(),
             notification_poll_pending: HashSet::new(),
             notification_generation: 0,
@@ -137,15 +140,22 @@ impl Default for State {
     }
 }
 
+impl State {
+    fn inbox_refresh_lock(&mut self, email: &str) -> Arc<Mutex<()>> {
+        self.inbox_refresh_locks
+            .entry(email.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
 pub fn build(app: &adw::Application) {
-    install_visual_style();
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Postbird")
         .default_width(1180)
         .default_height(760)
         .build();
-    window.add_css_class("postbird-window");
     let toast = adw::ToastOverlay::new();
     let sidebar_toast = adw::ToastOverlay::new();
     let state = Rc::new(RefCell::new(State::default()));
@@ -153,26 +163,18 @@ pub fn build(app: &adw::Application) {
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.set_top_bar_style(adw::ToolbarStyle::Flat);
-    let header = adw::HeaderBar::new();
-    header.add_css_class("postbird-header");
-    header.add_css_class("flat");
-    header.set_hexpand(true);
-    let compose = gtk::Button::builder()
-        .css_classes(["suggested-action"])
+    let header = adw::HeaderBar::builder()
+        .centering_policy(adw::CenteringPolicy::Strict)
+        .css_classes(["postbird-header"])
         .build();
-    set_labeled_icon(&compose, "postbird-mail-plus-symbolic", "Compose");
     let settings = gtk::Button::builder()
-        .icon_name("postbird-settings-symbolic")
+        .icon_name("emblem-system-symbolic")
         .tooltip_text("Settings")
-        .css_classes(["flat", "postbird-settings-button"])
+        .css_classes(["flat"])
         .build();
     settings.update_property(&[gtk::accessible::Property::Label("Settings")]);
-    header.pack_start(&compose);
     header.pack_end(&settings);
-    let header_surface = gtk::Box::new(Orientation::Horizontal, 0);
-    header_surface.add_css_class("postbird-header-surface");
-    header_surface.append(&header);
-    toolbar_view.add_top_bar(&header_surface);
+    toolbar_view.add_top_bar(&header);
 
     let accounts = gtk::StringList::new(&[]);
     let account_picker = gtk::DropDown::builder()
@@ -205,7 +207,7 @@ pub fn build(app: &adw::Application) {
     message_content.append(&conversation_scroll);
 
     let archive = action_button("postbird-archive-symbolic", "Archive");
-    let star = action_button("postbird-star-check-symbolic", "Star");
+    let star = action_button("postbird-star-symbolic", "Star");
     let trash = action_button("postbird-trash-symbolic", "Move to Trash");
     let unread = action_button("postbird-mail-check-symbolic", "Mark Unread");
     let reply = action_button("postbird-reply-symbolic", "Reply");
@@ -339,7 +341,7 @@ pub fn build(app: &adw::Application) {
     connect_message_actions(&widgets, &state);
     connect_reply(&widgets, &state);
     connect_forward(&widgets, &state);
-    connect_compose(&widgets, &state, &compose);
+    connect_compose(app, &widgets, &state);
     connect_mailto(&widgets, &state);
     load_accounts(&widgets, &state);
     connect_background_sync(&widgets, &state);
@@ -370,107 +372,7 @@ pub(crate) fn install_visual_style() {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(
-        "window.postbird-window { font-size: 0.92em;
-             --headerbar-bg-color: #202633; --headerbar-fg-color: #eff3fb; }
-         .postbird-header-surface { background: #202633; }
-         .postbird-header, .postbird-header:backdrop {
-             background: transparent; color: #eff3fb; }
-         .postbird-header .postbird-settings-button { color: #eff3fb; }
-         .postbird-sidebar { background: #202633; color: #eff3fb; }
-         .postbird-sidebar scrolledwindow, .postbird-sidebar viewport {
-             background: #202633; }
-         .postbird-sidebar label, .postbird-sidebar image { color: #eff3fb; }
-         .postbird-sidebar .postbird-sidebar-name { font-weight: 400; }
-         .postbird-sidebar .dim-label, .postbird-sidebar-heading { color: #aeb8c9; }
-         .postbird-sidebar-heading { margin: 4px 4px 1px; letter-spacing: 0.08em; }
-         .postbird-sidebar spinner { color: #aeb8c9; }
-         .postbird-sidebar separator { background: #485062; margin: 5px 2px; }
-         .postbird-sidebar expander { color: #eff3fb; }
-         .postbird-account { margin-top: 2px; }
-         .postbird-account-folders { margin: 2px 0 4px 8px; }
-         .postbird-folder { min-height: 28px; padding: 2px 4px; border-radius: 7px; }
-         .postbird-folder:hover { background: #39445a; }
-         .postbird-folder.active { background: #315c9e; }
-         .postbird-favorite-row.drop-before { box-shadow: inset 0 2px #7daaff; }
-         .postbird-favorite-row.drop-after { box-shadow: inset 0 -2px #7daaff; }
-         .postbird-favorite { min-width: 24px; padding: 0; opacity: 0.72; }
-         .postbird-sidebar .postbird-unread-badge { background: #7daaff; color: #15243d;
-             border-radius: 99px; padding: 1px 6px; font-weight: bold; font-size: 0.85em; }
-         .postbird-mailbox-split { background: #202633; }
-         .postbird-mailbox-split > separator { min-width: 3px; background: #394252;
-             border: 0; box-shadow: none; background-image: none; }
-         .postbird-message-split { background: #25282e; }
-         .postbird-message-split > separator { min-width: 3px; background: #3a4353;
-             border: 0; box-shadow: none; background-image: none; }
-         .postbird-list-panel { --sidebar-bg-color: #25282e;
-             --sidebar-fg-color: #edf0f5; }
-         .postbird-list-panel, .postbird-list-panel scrolledwindow,
-         .postbird-list-panel viewport, .postbird-list-panel list,
-         .postbird-list-panel .navigation-sidebar {
-             background: #25282e; color: #edf0f5; }
-         .postbird-list-panel label, .postbird-list-panel image { color: #edf0f5; }
-         .postbird-list-panel .dim-label { color: #afb4bd; }
-         .postbird-list-panel row { background: transparent; }
-         .postbird-list-panel row:hover { background: #343b49; }
-         .postbird-list-panel row:selected { background: #185bb4; }
-         .postbird-list-panel row:selected .dim-label { color: #dbe8ff; }
-         .postbird-list-panel .postbird-unread-dot { min-width: 11px;
-             color: #8db6ff; font-size: 11px; }
-         .postbird-list-panel row.accent .postbird-row-subject { font-weight: 700; }
-         .postbird-list-panel row:selected .postbird-unread-dot { color: #ffffff; }
-         .postbird-reader, .postbird-reader scrolledwindow,
-         .postbird-reader viewport { background: #ffffff; color: #181b20; }
-         .postbird-conversation-body, .postbird-message-body { background: #ffffff; color: #181b20; }
-         .postbird-reader label, .postbird-reader image { color: #181b20; }
-         .postbird-reader .dim-label { color: #717984; }
-         .postbird-reader .postbird-message-title { font-size: 18px; font-weight: 700; }
-         .postbird-reader .postbird-part-trigger { min-width: 20px; min-height: 0; padding: 0; }
-         .postbird-reader .postbird-part-trigger > button { min-width: 0; min-height: 0;
-             padding: 0; border: 0; box-shadow: none; background: transparent; }
-         .postbird-reader .postbird-message-action { min-width: 20px; min-height: 0;
-             padding: 0; border: 0; box-shadow: none; }
-         .postbird-reader .message-section { background: #ffffff; color: #181b20;
-             border: 0; border-bottom: 1px solid #e3e7ed; border-radius: 0; box-shadow: none;
-             transition: none; }
-         .postbird-reader .postbird-history-toggle { background: #f0f4fa; border-radius: 12px;
-             margin: 3px 0; min-height: 32px; }
-         .postbird-reader .postbird-history-toggle label { color: #315c9e; }
-         .postbird-action-group { background: #f2f4f7; border-radius: 12px; padding: 2px; }
-         .postbird-action-group button { min-width: 34px; min-height: 30px; }
-         .postbird-actions { margin-bottom: 11px; }
-         .postbird-compose {
-             --window-bg-color: #ffffff; --window-fg-color: #181b20;
-             --view-bg-color: #ffffff; --view-fg-color: #181b20;
-             --dialog-bg-color: #ffffff; --dialog-fg-color: #181b20;
-             --headerbar-bg-color: #f2f4f7; --headerbar-fg-color: #181b20;
-             --headerbar-backdrop-color: #f2f4f7;
-             --card-bg-color: #ffffff; --card-fg-color: #181b20;
-             --popover-bg-color: #ffffff; --popover-fg-color: #181b20;
-             --border-color: #d9dde4;
-             --accent-bg-color: #315c9e; --accent-fg-color: #ffffff;
-             --accent-color: #315c9e;
-             color: #181b20;
-         }
-         .postbird-compose textview, .postbird-compose textview text {
-             background: #ffffff; color: #181b20; caret-color: #181b20;
-         }
-         .postbird-compose entry { background: #f2f4f7; color: #181b20; caret-color: #181b20; }
-         .postbird-compose dropdown > button { background: #f2f4f7; color: #181b20; }
-         .postbird-compose textview text selection, .postbird-compose entry selection {
-             background: #315c9e; color: #ffffff;
-         }
-         .postbird-compose .dim-label { color: #626975; }
-         .postbird-contact-popup { background: transparent; color: #181b20; }
-         .postbird-contact-popup > contents { background: #ffffff; color: #181b20;
-             padding: 6px; border: 1px solid #d9dde4; border-radius: 10px; }
-         .postbird-contact-list { background: #ffffff; color: #181b20; }
-         .postbird-contact-list row { padding: 8px 10px; border-radius: 6px; color: #181b20; }
-         .postbird-contact-list row:hover { background: #f2f4f7; }
-         .postbird-contact-list row:selected { background: #e2ebfa; color: #181b20; }
-         .postbird-contact-list label { color: #181b20; }
-         .postbird-contact-list .postbird-contact-email { color: #515b6b; font-size: 0.9em; }",
-    );
+    provider.load_from_string(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
@@ -543,16 +445,11 @@ fn connect_background_sync(widgets: &Widgets, state: &Rc<RefCell<State>>) {
             drop(state);
             pending.remove(&email);
             last_sync.insert(email.clone(), std::time::Instant::now());
+            poll_new_mail_account(&live_widgets, &live_state, email.clone());
             if visible {
                 sync_recent_inbox(&live_widgets, &live_state);
             }
             refresh_favorite_counts_for_account(&live_widgets, &live_state, &email);
-            let preferences = live_widgets.preferences.borrow();
-            let notify = preferences.notify_new_mail || preferences.play_new_mail_sound;
-            drop(preferences);
-            if notify {
-                poll_new_mail_account(&live_widgets, &live_state, email);
-            }
         }
         glib::ControlFlow::Continue
     });
@@ -560,9 +457,9 @@ fn connect_background_sync(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     let state = state.clone();
     // Reconcile other folders and recover from missed events or unavailable IDLE.
     glib::timeout_add_seconds_local(RECHECK_AFTER.as_secs() as u32, move || {
+        poll_new_mail_all(&widgets, &state);
         sync_recent_inbox(&widgets, &state);
         refresh_favorite_counts(&widgets, &state);
-        poll_new_mail_all(&widgets, &state);
         glib::ControlFlow::Continue
     });
 }
@@ -585,7 +482,7 @@ fn poll_new_mail_account(widgets: &Widgets, state: &Rc<RefCell<State>>, email: S
         return;
     }
     drop(preferences);
-    let (cursor, generation) = {
+    let (cursor, generation, inbox_lock) = {
         let mut state = state.borrow_mut();
         if !state.account_emails.contains(&email) {
             return;
@@ -597,16 +494,29 @@ fn poll_new_mail_account(widgets: &Widgets, state: &Rc<RefCell<State>>, email: S
         (
             state.notification_cursors.get(&email).cloned(),
             state.notification_generation,
+            state.inbox_refresh_lock(&email),
         )
     };
-    let had_cursor = cursor.is_some();
+    // Give the small arrival fetch first access when the same event also
+    // schedules a full Inbox refresh. Serialize it with snapshot replacement.
+    let guard = cursor.as_ref().and_then(|_| inbox_lock.try_lock_arc());
     let widgets = widgets.clone();
     let state = state.clone();
     glib::MainContext::default().spawn_local(async move {
+        let _guard = match (cursor.is_some(), guard) {
+            (true, None) => Some(inbox_lock.lock_arc().await),
+            (_, guard) => guard,
+        };
         let request_email = email.clone();
-        let result = gio::spawn_blocking(move || {
-            MailClient::for_account(AccountStore::open()?, &request_email)?
-                .poll_new_mail(cursor.as_ref())
+        let result = gio::spawn_blocking(move || -> anyhow::Result<_> {
+            let store = AccountStore::open()?;
+            let poll = MailClient::for_account(store, &request_email)?
+                .poll_new_mail(cursor.as_ref())?;
+            if !poll.messages.is_empty() {
+                AccountStore::open()?.account(&request_email)?;
+                MailCache::open()?.insert_inbox_messages(&request_email, &poll.messages)?;
+            }
+            Ok(poll)
         })
         .await;
         {
@@ -627,8 +537,19 @@ fn poll_new_mail_account(widgets: &Widgets, state: &Rc<RefCell<State>>, email: S
                     .borrow_mut()
                     .notification_cursors
                     .insert(email.clone(), poll.cursor);
-                if had_cursor && !poll.messages.is_empty() {
+                if !poll.messages.is_empty() {
+                    state
+                        .borrow_mut()
+                        .mailbox_sync
+                        .invalidate_mailbox(&email, "INBOX");
+                    let visible = inbox_is_visible(&widgets, &state, &email);
+                    if visible {
+                        show_inbox_arrivals(&widgets, &state, &poll.messages);
+                    }
                     alert_new_mail(&widgets, &state, &email, &poll.messages);
+                    if visible {
+                        sync_recent_inbox(&widgets, &state);
+                    }
                 }
             }
             Ok(Err(error)) => {
@@ -646,6 +567,27 @@ fn poll_new_mail_account(widgets: &Widgets, state: &Rc<RefCell<State>>, email: S
     });
 }
 
+fn show_inbox_arrivals(widgets: &Widgets, state: &Rc<RefCell<State>>, arrivals: &[Message]) {
+    let current = state.borrow();
+    let mut displayed = current
+        .conversations
+        .iter()
+        .flatten()
+        .map(|message| message.id.clone())
+        .collect::<HashSet<_>>();
+    let mut messages = arrivals
+        .iter()
+        .filter(|message| displayed.insert(message.id.clone()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if messages.is_empty() {
+        return;
+    }
+    messages.extend(current.conversations.iter().flatten().cloned());
+    drop(current);
+    show_loaded_mailbox(widgets, state, messages, false, true);
+}
+
 fn new_mail_notification_id(email: &str) -> String {
     format!("new-mail:{email}")
 }
@@ -654,7 +596,7 @@ fn alert_new_mail(
     widgets: &Widgets,
     state: &Rc<RefCell<State>>,
     email: &str,
-    messages: &[IncomingMail],
+    messages: &[Message],
 ) {
     let preferences = widgets.preferences.borrow();
     let show_banner = preferences.notify_new_mail;
@@ -669,12 +611,17 @@ fn alert_new_mail(
         let notification = gio::Notification::new(&format!("New mail · {email}"));
         let body = if distinct_count == 1 {
             let message = &messages[0];
-            let subject = if message.subject.is_empty() {
+            let sender = message.header("From");
+            let subject = message.header("Subject").trim();
+            let subject = if subject.is_empty() {
                 "(No subject)"
             } else {
-                &message.subject
+                subject
             };
-            format!("{} — {subject}", message.sender)
+            format!("{sender} — {subject}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
         } else {
             format!("{distinct_count} new messages")
         };
@@ -740,6 +687,16 @@ fn mailbox_sidebar(widgets: &Widgets, state: &Rc<RefCell<State>>) -> gtk::Widget
     let sidebar = gtk::Box::new(Orientation::Vertical, 0);
     sidebar.add_css_class("postbird-sidebar");
     sidebar.set_size_request(225, -1);
+    let compose = gtk::Button::builder()
+        .action_name("win.compose")
+        .tooltip_text("Compose (Ctrl+N)")
+        .css_classes(["suggested-action"])
+        .margin_top(9)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    set_labeled_icon(&compose, "postbird-mail-plus-symbolic", "Compose");
+    sidebar.append(&compose);
     widgets.sidebar_navigation.set_margin_top(9);
     widgets.sidebar_navigation.set_margin_bottom(9);
     widgets.sidebar_navigation.set_margin_start(6);
@@ -1268,9 +1225,16 @@ fn refresh_favorite_counts_for_account(widgets: &Widgets, state: &Rc<RefCell<Sta
         (generation, previous_counts)
     };
     let widgets = widgets.clone();
+    let inbox_lock = (skip_prefetch.as_deref() != Some("INBOX")
+        && labels.iter().any(|label| label == "INBOX"))
+    .then(|| state.borrow_mut().inbox_refresh_lock(email));
     let state = state.clone();
     let email = email.to_owned();
     glib::MainContext::default().spawn_local(async move {
+        let _inbox_guard = match &inbox_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         let request_email = email.clone();
         let request_labels = labels.clone();
         let skip_for_request = skip_prefetch.clone();
@@ -2017,6 +1981,19 @@ fn refresh_settings_accounts(
             .title(&account.email)
             .subtitle(method)
             .build();
+        let name = gtk::Button::builder()
+            .label("From name")
+            .tooltip_text("Set the sender name recipients see")
+            .valign(Align::Center)
+            .build();
+        let name_parent = settings.downgrade();
+        let name_email = account.email.clone();
+        name.connect_clicked(move |_| {
+            if let Some(parent) = name_parent.upgrade() {
+                present_sender_name_settings(&parent, &name_email);
+            }
+        });
+        row.add_suffix(&name);
         let aliases = gtk::Button::builder()
             .label("Aliases")
             .valign(Align::Center)
@@ -2067,6 +2044,52 @@ fn refresh_settings_accounts(
         group.add(&row);
         rows.borrow_mut().push(row);
     }
+}
+
+fn present_sender_name_settings(parent: &adw::PreferencesDialog, email: &str) {
+    let account = match AccountStore::open().and_then(|store| store.account(email)) {
+        Ok(account) => account,
+        Err(error) => return show_settings_error(parent, error),
+    };
+    let dialog = adw::PreferencesDialog::builder()
+        .title("From name")
+        .search_enabled(false)
+        .content_width(500)
+        .content_height(260)
+        .build();
+    let page = adw::PreferencesPage::new();
+    let group = adw::PreferencesGroup::builder()
+        .title(&account.email)
+        .description("The name recipients see beside your email address. Applies to this account and its aliases. Leave blank to send only your email address.")
+        .build();
+    let entry = adw::EntryRow::builder()
+        .title("From name")
+        .text(&account.sender_name)
+        .build();
+    group.add(&entry);
+    let save = gtk::Button::builder()
+        .label("Save")
+        .valign(Align::Center)
+        .css_classes(["suggested-action"])
+        .build();
+    group.set_header_suffix(Some(&save));
+    page.add(&group);
+    dialog.add(&page);
+    let weak_dialog = dialog.downgrade();
+    save.connect_clicked(move |_| {
+        let Some(dialog) = weak_dialog.upgrade() else {
+            return;
+        };
+        match AccountStore::open()
+            .and_then(|store| store.set_sender_name(&account.email, &entry.text()))
+        {
+            Ok(()) => {
+                dialog.close();
+            }
+            Err(error) => show_settings_error(&dialog, error),
+        }
+    });
+    dialog.present(Some(parent));
 }
 
 fn present_alias_settings(widgets: &Widgets, parent: &adw::PreferencesDialog, email: &str) {
@@ -2205,6 +2228,7 @@ async fn add_app_password_account(
         let store = AccountStore::open()?;
         let account = Account {
             aliases: Vec::new(),
+            sender_name: String::new(),
             display_name: email.clone(),
             email,
             kind: AccountKind::GmailAppPassword,
@@ -2275,6 +2299,7 @@ async fn add_goa_account(
         ImapClient::probe_goa(&selected.email, &selected.id)?;
         let account = Account {
             aliases: Vec::new(),
+            sender_name: String::new(),
             display_name: format!("{} (GOA)", selected.email),
             email: selected.email,
             kind: AccountKind::GnomeOnlineAccounts,
@@ -2495,6 +2520,8 @@ async fn remove_account_from_settings(
     if dialog.choose_future(Some(settings)).await != "remove" {
         return false;
     }
+    let inbox_lock = state.borrow_mut().inbox_refresh_lock(&email);
+    let _inbox_guard = inbox_lock.lock().await;
     let removing_email = email.clone();
     let result =
         gio::spawn_blocking(move || AccountStore::open()?.remove_account(&removing_email)).await;
@@ -2693,6 +2720,47 @@ fn restore_archived_conversation(
     }
 }
 
+fn conversation_is_starred(conversation: &[Message]) -> bool {
+    conversation
+        .iter()
+        .any(|message| message.label_ids.iter().any(|label| label == "STARRED"))
+}
+
+fn conversation_star_change(conversation: &[Message]) -> (Vec<String>, bool) {
+    let starred = !conversation_is_starred(conversation);
+    // Star the newest message, but remove every existing star when unstarring
+    // a conversation, including stars on older replies.
+    let ids = if starred {
+        conversation
+            .first()
+            .map(|message| message.id.clone())
+            .into_iter()
+            .collect()
+    } else {
+        conversation
+            .iter()
+            .filter(|message| message.label_ids.iter().any(|label| label == "STARRED"))
+            .map(|message| message.id.clone())
+            .collect()
+    };
+    (ids, starred)
+}
+
+fn update_star_button(widgets: &Widgets, conversation: &[Message]) {
+    let starred = conversation_is_starred(conversation);
+    set_action_icon(
+        &widgets.star,
+        if starred {
+            "postbird-star-check-symbolic"
+        } else {
+            "postbird-star-symbolic"
+        },
+    );
+    widgets
+        .star
+        .set_tooltip_text(Some(if starred { "Unstar" } else { "Star" }));
+}
+
 fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     connect_archive(widgets, state);
     for (button, action) in [
@@ -2702,7 +2770,11 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     ] {
         let widgets = widgets.clone();
         let state = state.clone();
-        button.connect_clicked(move |_| {
+        let busy = Rc::new(Cell::new(false));
+        button.connect_clicked(move |button| {
+            if busy.get() {
+                return;
+            }
             let Some(message) = state.borrow().selected.clone() else {
                 return;
             };
@@ -2713,28 +2785,36 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
             };
             let action = action.to_owned();
             let action_for_request = action.clone();
-            let message_id = message.id.clone();
             let thread_id = message.thread_id.clone();
             let message_ids = conversation
                 .iter()
                 .map(|item| item.id.clone())
                 .collect::<Vec<_>>();
-            let starred = !message.label_ids.iter().any(|label| label == "STARRED");
+            let (star_ids, starred) = conversation_star_change(&conversation);
             let label = state.borrow().current_label.clone();
             let query = widgets.search.text().to_string();
             cancel_active_refresh(&widgets, &state);
             state.borrow_mut().mailbox_sync.invalidate_account(&email);
             let widgets_async = widgets.clone();
             let state_async = state.clone();
+            // Prevent repeated clicks from submitting the same stale toggle.
+            busy.set(true);
+            button.set_sensitive(false);
+            let busy = busy.clone();
+            let button = button.clone();
             glib::MainContext::default().spawn_local(async move {
                 let request_email = email.clone();
                 let request_ids = message_ids.clone();
-                let request_id = message_id.clone();
+                let request_star_ids = star_ids.clone();
                 let result = gio::spawn_blocking(move || -> anyhow::Result<()> {
                     let mut client =
                         MailClient::for_account(AccountStore::open()?, &request_email)?;
                     match action_for_request.as_str() {
-                        "star" => client.set_starred(&request_id, starred)?,
+                        "star" => {
+                            for id in &request_star_ids {
+                                client.set_starred(id, starred)?;
+                            }
+                        }
                         "trash" => {
                             for id in &request_ids {
                                 client.trash(id)?;
@@ -2750,7 +2830,7 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
                     let cache_result =
                         MailCache::open().and_then(|mut cache| match action_for_request.as_str() {
                             "star" => {
-                                cache.set_label(&request_email, &[request_id], "STARRED", starred)
+                                cache.set_label(&request_email, &request_star_ids, "STARRED", starred)
                             }
                             "trash" => {
                                 cache.remove_messages_everywhere(&request_email, &request_ids)
@@ -2766,6 +2846,8 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
                     Ok(())
                 })
                 .await;
+                busy.set(false);
+                button.set_sensitive(true);
                 state_async
                     .borrow_mut()
                     .mailbox_sync
@@ -2782,8 +2864,12 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
                         if same_view {
                             match action.as_str() {
                                 "star" => {
-                                    let ids = HashSet::from([message_id]);
+                                    let ids = star_ids.into_iter().collect::<HashSet<_>>();
                                     update_visible_labels(&state_async, &ids, "STARRED", starred);
+                                    update_star_button(
+                                        &widgets_async,
+                                        &state_async.borrow().selected_conversation,
+                                    );
                                     let no_longer_starred = label == "STARRED"
                                         && state_async
                                             .borrow()
@@ -2840,16 +2926,22 @@ fn connect_message_actions(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     }
 }
 
-fn connect_compose(widgets: &Widgets, state: &Rc<RefCell<State>>, button: &gtk::Button) {
-    let widgets = widgets.clone();
+fn connect_compose(app: &adw::Application, widgets: &Widgets, state: &Rc<RefCell<State>>) {
+    let action = gio::SimpleAction::new("compose", None);
+    let action_widgets = widgets.clone();
     let state = state.clone();
-    button.connect_clicked(move |_| {
-        let index = widgets.account_picker.selected() as usize;
+    action.connect_activate(move |_, _| {
+        if action_widgets.window.visible_dialog().is_some() {
+            return;
+        }
+        let index = action_widgets.account_picker.selected() as usize;
         let Some(email) = state.borrow().account_emails.get(index).cloned() else {
-            return show_message(&widgets, "Connect a mail account before composing");
+            return show_message(&action_widgets, "Connect a mail account before composing");
         };
-        present_compose(&widgets, email, None, None, None);
+        present_compose(&action_widgets, email, None, None, None);
     });
+    widgets.window.add_action(&action);
+    app.set_accels_for_action("win.compose", &["<Primary>n"]);
 }
 
 fn connect_mailto(widgets: &Widgets, state: &Rc<RefCell<State>>) {
@@ -4024,6 +4116,17 @@ fn cancel_active_refresh(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     update_mailbox_spinner(widgets, state);
 }
 
+fn inbox_is_visible(widgets: &Widgets, state: &Rc<RefCell<State>>, email: &str) -> bool {
+    let state = state.borrow();
+    state.current_label == "INBOX"
+        && state.active_query.is_none()
+        && widgets.search.text().trim().is_empty()
+        && state
+            .account_emails
+            .get(widgets.account_picker.selected() as usize)
+            .is_some_and(|account| account == email)
+}
+
 fn sync_recent_inbox(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     let (email, cancelled, include_unread) = {
         let mut state = state.borrow_mut();
@@ -4051,11 +4154,13 @@ fn sync_recent_inbox(widgets: &Widgets, state: &Rc<RefCell<State>>) {
         let include_unread = widgets.preferences.borrow().is_favorite(&email, "INBOX");
         (email, cancelled, include_unread)
     };
-    let revision = state.borrow().mailbox_sync.revision(&email, "INBOX");
+    let inbox_lock = state.borrow_mut().inbox_refresh_lock(&email);
     update_mailbox_spinner(widgets, state);
     let widgets = widgets.clone();
     let state = state.clone();
     glib::MainContext::default().spawn_local(async move {
+        let _inbox_guard = inbox_lock.lock().await;
+        let revision = state.borrow().mailbox_sync.revision(&email, "INBOX");
         let sync_email = email.clone();
         let result = gio::spawn_blocking(move || -> anyhow::Result<Vec<Message>> {
             let mut client = MailClient::for_account(AccountStore::open()?, &sync_email)?;
@@ -4077,17 +4182,12 @@ fn sync_recent_inbox(widgets: &Widgets, state: &Rc<RefCell<State>>) {
         state.borrow_mut().inbox_sync_account = None;
         state.borrow_mut().inbox_sync_cancel = None;
         update_mailbox_spinner(&widgets, &state);
-        let index = widgets.account_picker.selected() as usize;
-        let inbox_is_visible = state.borrow().current_label == "INBOX"
-            && widgets.search.text().trim().is_empty()
-            && state.borrow().account_emails.get(index) == Some(&email);
         if let Ok(Ok(messages)) = result {
             complete_mailbox_sync(&state, &email, "INBOX", revision, &messages);
-            if inbox_is_visible
+            if inbox_is_visible(&widgets, &state, &email)
                 && !state.borrow().mailbox_loading
-                && mailbox_changed(&state, &messages)
             {
-                display_messages(&widgets, &state, messages);
+                show_loaded_mailbox(&widgets, &state, messages, false, true);
             }
         }
     });
@@ -4304,17 +4404,32 @@ fn load_mailbox(
     let include_unread =
         query.is_none() && widgets.preferences.borrow().is_favorite(&email, &label);
     let cached_mailbox = query.is_none().then(|| label.clone());
+    let inbox_lock = (cached_mailbox.as_deref() == Some("INBOX"))
+        .then(|| state.borrow_mut().inbox_refresh_lock(&email));
     glib::MainContext::default().spawn_local(async move {
+        let inbox_guard = inbox_lock.as_ref().and_then(|lock| lock.try_lock());
         let mut showing_cached_messages = false;
         let mut cached_messages = Vec::new();
         if let Some(mailbox) = cached_mailbox.clone() {
-            let cache_email = email.clone();
-            let cached =
-                gio::spawn_blocking(move || MailCache::open()?.messages(&cache_email, &mailbox))
-                    .await;
-            if state.borrow().load_generation != generation {
-                return;
-            }
+            // A notification can open the cached message while another job is
+            // syncing this Inbox. Re-read if an arrival landed during the read.
+            let cached = loop {
+                let cache_email = email.clone();
+                let cache_label = mailbox.clone();
+                let before = state.borrow().mailbox_sync.revision(&email, &mailbox);
+                let cached = gio::spawn_blocking(move || {
+                    MailCache::open()?.messages(&cache_email, &cache_label)
+                })
+                .await;
+                let current = state.borrow();
+                if current.load_generation != generation {
+                    return;
+                }
+                if inbox_lock.is_none() || before == current.mailbox_sync.revision(&email, &mailbox)
+                {
+                    break cached;
+                }
+            };
             if let Ok(Ok(messages)) = cached {
                 let use_cache = !refresh
                     && state
@@ -4336,17 +4451,20 @@ fn load_mailbox(
                 }
                 if !messages.is_empty() {
                     cached_messages = messages.clone();
-                    display_messages(&widgets, &state, messages);
-                    if select_first {
-                        select_first_conversation(&widgets);
-                    } else {
-                        clear_reader_view(&widgets, &state);
-                    }
+                    show_loaded_mailbox(&widgets, &state, messages, select_first, false);
                     showing_cached_messages = true;
                 }
             }
         }
 
+        let reread_inbox = inbox_lock.is_some() && inbox_guard.is_none();
+        let _inbox_guard = match (&inbox_lock, inbox_guard) {
+            (Some(lock), None) => Some(lock.lock().await),
+            (_, guard) => guard,
+        };
+        if state.borrow().load_generation != generation {
+            return;
+        }
         state.borrow_mut().mailbox_network_loading = true;
         update_mailbox_spinner(&widgets, &state);
         let revision = state.borrow().mailbox_sync.revision(&email, &label);
@@ -4364,6 +4482,9 @@ fn load_mailbox(
             } else {
                 list_folder_references(&mut client, &label, include_unread)?.0
             };
+            if reread_inbox {
+                cached_messages = MailCache::open()?.messages(&online_email, &label)?;
+            }
             let needed = references_to_refresh(&references, &cached_messages, 3);
             let (first, remaining) = split_refresh_batch(needed, 10);
             let refreshed =
@@ -4866,8 +4987,10 @@ fn conversation_row_content(
         .halign(Align::Start)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["heading"])
         .build();
+    if unread {
+        sender.add_css_class("heading");
+    }
     let date = gtk::Label::builder()
         .label(relative_message_date(message))
         .halign(Align::End)
@@ -5409,6 +5532,7 @@ fn display_conversation(
     conversation: &[Message],
     load_remote_images: bool,
 ) {
+    update_star_button(widgets, conversation);
     let container = &widgets.conversation_body;
     while let Some(child) = container.first_child() {
         container.remove(&child);
@@ -5627,7 +5751,6 @@ fn populate_message_body(
     account_email: Option<&str>,
     load_remote_images: bool,
 ) {
-    body.add_css_class("postbird-message-body");
     if !needs_html_renderer(message) {
         append_text_body(body, &message.body_text());
         return;
@@ -6134,6 +6257,91 @@ fn entry(placeholder: &str) -> gtk::Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_star_toggle_clears_older_stars_and_can_star_again() {
+        let newest = message("newest", "thread", 30);
+        let mut older = message("older", "thread", 20);
+        older.label_ids.push("STARRED".into());
+        let mut oldest = message("oldest", "thread", 10);
+        oldest.label_ids.push("STARRED".into());
+        let conversation = vec![newest.clone(), older, oldest];
+        let unrelated = message("unrelated", "other-thread", 40);
+        let state = Rc::new(RefCell::new(State {
+            selected: Some(newest),
+            selected_conversation: conversation.clone(),
+            conversations: vec![conversation, vec![unrelated]],
+            ..State::default()
+        }));
+
+        let (ids, starred) = conversation_star_change(&state.borrow().selected_conversation);
+        assert!(!starred, "an older star must make the action unstar");
+        assert_eq!(ids, ["older", "oldest"]);
+        update_visible_labels(&state, &ids.into_iter().collect(), "STARRED", starred);
+        assert!(!conversation_is_starred(&state.borrow().conversations[0]));
+        assert!(!conversation_is_starred(
+            &state.borrow().selected_conversation
+        ));
+
+        let (ids, starred) = conversation_star_change(&state.borrow().selected_conversation);
+        assert!(starred);
+        assert_eq!(ids, ["newest"]);
+        update_visible_labels(&state, &ids.into_iter().collect(), "STARRED", starred);
+        assert!(conversation_is_starred(&state.borrow().conversations[0]));
+        assert!(!conversation_is_starred(&state.borrow().conversations[1]));
+        assert!(
+            state
+                .borrow()
+                .selected
+                .as_ref()
+                .unwrap()
+                .label_ids
+                .contains(&"STARRED".into())
+        );
+        let (ids, starred) = conversation_star_change(&state.borrow().selected_conversation);
+        assert!(!starred);
+        assert_eq!(ids, ["newest"]);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical session; uses only synthetic messages"]
+    fn star_button_reflects_conversation_state() {
+        adw::init().unwrap();
+        let window = adw::ApplicationWindow::builder().build();
+        let widgets = test_widgets(&window);
+        let mut conversation = vec![
+            message("newest", "thread", 20),
+            message("older", "thread", 10),
+        ];
+        let state = Rc::new(RefCell::new(State::default()));
+        for starred in [false, true, false] {
+            set_labels_for_messages(
+                &mut conversation,
+                &HashSet::from(["older".into()]),
+                "STARRED",
+                starred,
+            );
+            display_conversation(&widgets, &state, &conversation, false);
+            assert_eq!(
+                widgets.star.tooltip_text().as_deref(),
+                Some(if starred { "Unstar" } else { "Star" })
+            );
+            let icon = widgets
+                .star
+                .child()
+                .unwrap()
+                .downcast::<gtk::Image>()
+                .unwrap();
+            assert_eq!(
+                icon.icon_name().as_deref(),
+                Some(if starred {
+                    "postbird-star-check-symbolic"
+                } else {
+                    "postbird-star-symbolic"
+                })
+            );
+        }
+    }
 
     #[test]
     fn settings_height_grows_for_accounts_then_caps_for_long_lists() {
@@ -7642,15 +7850,6 @@ mod tests {
         assert!(state.borrow().pending_mailto.is_empty());
         let dialog = window.visible_dialog().unwrap();
         assert_eq!(dialog.title(), "New message");
-        fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
-            let mut result = vec![widget.clone()];
-            let mut child = widget.first_child();
-            while let Some(widget) = child {
-                result.extend(descendants(&widget));
-                child = widget.next_sibling();
-            }
-            result
-        }
         let children = descendants(dialog.upcast_ref());
         for (placeholder, value) in [
             ("To", "to+tag@example.com"),
@@ -7695,6 +7894,84 @@ mod tests {
                 .filter_map(|widget| widget.downcast_ref::<gtk::Entry>())
                 .any(|entry| entry.text() == "Report hosted site: elderly-plum-qgkb")
         );
+        window.destroy();
+    }
+
+    fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut result = vec![widget.clone()];
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            result.extend(descendants(&widget));
+            child = widget.next_sibling();
+        }
+        result
+    }
+
+    #[test]
+    #[ignore = "requires a graphical session; uses only synthetic accounts"]
+    fn pinned_compose_uses_the_selected_account_and_respects_open_dialogs() {
+        adw::init().unwrap();
+        let app = adw::Application::builder()
+            .application_id("io.github.postbird.Mail.ComposeTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gio::Cancellable>).unwrap();
+        let window = adw::ApplicationWindow::builder().application(&app).build();
+        let widgets = test_widgets(&window);
+        let state = Rc::new(RefCell::new(State::default()));
+        let content = gtk::Box::new(Orientation::Horizontal, 0);
+        content.append(&mailbox_sidebar(&widgets, &state));
+        content.append(&widgets.search);
+        widgets.toast.set_child(Some(&content));
+        window.set_content(Some(&widgets.toast));
+        connect_compose(&app, &widgets, &state);
+        window.present();
+
+        let sidebar = widgets.sidebar_toast.child().unwrap();
+        let compose = sidebar
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(compose.next_sibling().unwrap().is::<gtk::ScrolledWindow>());
+        compose.emit_clicked();
+        assert!(window.visible_dialog().is_none());
+        assert!(
+            widgets
+                .activity
+                .string(0)
+                .unwrap()
+                .ends_with("Connect a mail account before composing")
+        );
+
+        state.borrow_mut().account_emails =
+            vec!["first@example.test".into(), "selected@example.test".into()];
+        widgets
+            .account_picker
+            .set_model(Some(&gtk::StringList::new(&["First", "Selected"])));
+        widgets.account_picker.set_selected(1);
+        rebuild_sidebar(&widgets, &state);
+        assert_eq!(sidebar.first_child(), Some(compose.upcast()));
+
+        let shortcuts = app.accels_for_action("win.compose");
+        assert_eq!(shortcuts.len(), 1);
+        assert_eq!(
+            gtk::accelerator_parse(&shortcuts[0]),
+            gtk::accelerator_parse("<Primary>n")
+        );
+        gtk::prelude::WidgetExt::activate_action(&widgets.search, "win.compose", None).unwrap();
+        let dialog = window.visible_dialog().unwrap();
+        let from = descendants(dialog.upcast_ref())
+            .into_iter()
+            .find_map(|widget| widget.downcast::<gtk::DropDown>().ok())
+            .unwrap();
+        assert_eq!(
+            compose_sender(&from).as_deref(),
+            Some("selected@example.test")
+        );
+
+        gtk::prelude::WidgetExt::activate_action(&widgets.search, "win.compose", None).unwrap();
+        assert_eq!(window.visible_dialog(), Some(dialog));
         window.destroy();
     }
 

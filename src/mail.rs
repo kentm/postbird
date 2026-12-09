@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use crate::{
     accounts::{AccountKind, AccountStore},
     cache::MailCache,
-    gmail::{Body, ComposeMessage, Draft, Label, Thread, ThreadPage, ThreadRef, encode_message},
+    gmail::{
+        Body, ComposeMessage, Draft, Label, Message, Thread, ThreadPage, ThreadRef, encode_message,
+    },
 };
 
 const HELPER: &str = include_str!("../scripts/gmail_imap_backend.py");
@@ -191,18 +193,10 @@ pub struct MailCursor {
     pub uidnext: u64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct IncomingMail {
-    pub id: String,
-    pub thread_id: String,
-    pub sender: String,
-    pub subject: String,
-}
-
 #[derive(Deserialize)]
 pub struct IncomingMailPoll {
     pub cursor: MailCursor,
-    pub messages: Vec<IncomingMail>,
+    pub messages: Vec<Message>,
 }
 
 #[derive(Deserialize)]
@@ -485,7 +479,9 @@ impl ImapClient {
         let sender = account.sender_address(message.from.as_deref())?;
         let mut message = message.clone();
         message.from = Some(sender.clone());
-        Ok(json!({"raw": encode_message(&self.email, &message)?, "sender": sender}))
+        Ok(
+            json!({"raw": encode_message(&self.email, &message, &account.sender_name)?, "sender": sender}),
+        )
     }
 
     pub fn draft_for_message(&mut self, message_id: &str) -> Result<Draft> {
@@ -514,6 +510,95 @@ impl ImapClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outgoing_mail_uses_current_account_name_with_a_bare_envelope_sender() {
+        use crate::{accounts::Account, gmail::decode_attachment_data};
+
+        let directory = std::env::temp_dir().join(format!(
+            "postbird-outgoing-name-test-{}",
+            std::process::id()
+        ));
+        let store = AccountStore::at(directory.clone()).unwrap();
+        store
+            .save_goa_account(Account {
+                email: "person@example.com".into(),
+                display_name: "person@example.com (GOA)".into(),
+                sender_name: String::new(),
+                kind: AccountKind::GnomeOnlineAccounts,
+                goa_id: Some("goa-1".into()),
+                aliases: vec!["alias@example.com".into()],
+            })
+            .unwrap();
+        let client = ImapClient {
+            email: "person@example.com".into(),
+            store: store.clone(),
+            auth: ImapAuth::Goa("goa-1".into()),
+            cancelled: None,
+        };
+        let mut message = ComposeMessage {
+            from: None,
+            to: "reader@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Sender name".into(),
+            body: "Hello".into(),
+            html_body: None,
+            in_reply_to: None,
+            thread_id: None,
+            attachments: Vec::new(),
+            forwarded_attachments: Vec::new(),
+        };
+        let check = |message: &ComposeMessage, name: &str, address: &str| {
+            let fields = client.outgoing_fields(message).unwrap();
+            assert_eq!(fields["sender"], address);
+            let raw = decode_attachment_data(fields["raw"].as_str().unwrap()).unwrap();
+            // Independently parse what a recipient sees, including quoted and Unicode names.
+            let mut parser = Command::new("python3")
+                .args([
+                    "-c",
+                    r#"
+import email, email.policy, json, sys
+message = email.message_from_bytes(sys.stdin.buffer.read(), policy=email.policy.default)
+sender = message['From']
+print(json.dumps({
+    'senders': [[item.display_name, item.addr_spec] for item in sender.addresses],
+    'defects': [str(item) for item in sender.defects],
+    'from_count': len(message.get_all('From')),
+}))
+"#,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            parser.stdin.take().unwrap().write_all(&raw).unwrap();
+            let output = parser.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                parsed,
+                json!({"senders": [[name, address]], "defects": [], "from_count": 1})
+            );
+        };
+        check(&message, "", "person@example.com");
+        // The client/composer already exists when the setting is changed.
+        for name in ["Kent Example", "Zoë, \"Support\" <Team>"] {
+            store.set_sender_name(&client.email, name).unwrap();
+            message.from = None;
+            check(&message, name, "person@example.com");
+            message.from = Some("ALIAS@example.com".into());
+            check(&message, name, "alias@example.com");
+        }
+        // Recipientless drafts use the same name and preserve the selected alias.
+        message.to.clear();
+        check(&message, "Zoë, \"Support\" <Team>", "alias@example.com");
+        store.set_sender_name(&client.email, "").unwrap();
+        check(&message, "", "alias@example.com");
+        message.from = Some("unconfigured@example.com".into());
+        assert!(client.outgoing_fields(&message).is_err());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn idle_stream_keeps_refresh_hints_bounded_and_reports_disconnects() {

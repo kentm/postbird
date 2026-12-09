@@ -107,6 +107,20 @@ impl MailCache {
         mailbox: &str,
         messages: &[Message],
     ) -> Result<()> {
+        self.write_mailbox(account, mailbox, messages, true)
+    }
+
+    pub fn insert_inbox_messages(&mut self, account: &str, messages: &[Message]) -> Result<()> {
+        self.write_mailbox(account, "INBOX", messages, false)
+    }
+
+    fn write_mailbox(
+        &mut self,
+        account: &str,
+        mailbox: &str,
+        messages: &[Message],
+        replace: bool,
+    ) -> Result<()> {
         // Encoding embedded images can be expensive; do it before taking the
         // write lock so other accounts can continue using the cache.
         let serialized = messages
@@ -116,14 +130,21 @@ impl MailCache {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "DELETE FROM mailbox_messages WHERE account = ?1 AND mailbox = ?2",
-            params![account, mailbox],
-        )?;
-        {
-            let mut statement = transaction.prepare(
-                "INSERT INTO mailbox_messages(account, mailbox, id, internal_date, message_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+        if replace {
+            transaction.execute(
+                "DELETE FROM mailbox_messages WHERE account = ?1 AND mailbox = ?2",
+                params![account, mailbox],
             )?;
+        }
+        {
+            let insert = "INSERT INTO mailbox_messages(account, mailbox, id, internal_date, message_json)
+                          VALUES (?1, ?2, ?3, ?4, ?5)";
+            let sql = if replace {
+                insert.to_owned()
+            } else {
+                format!("{insert} ON CONFLICT(account, mailbox, id) DO NOTHING")
+            };
+            let mut statement = transaction.prepare(&sql)?;
             for (message, json) in messages.iter().zip(serialized) {
                 statement.execute(params![
                     account,
@@ -393,6 +414,34 @@ impl MailCache {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn new_arrivals_preserve_cached_messages_and_local_read_state() {
+        let mut cache = MailCache::at(Path::new(":memory:")).unwrap();
+        let account = "owner@example.com";
+        let mut older = test_message();
+        older.id = "older".into();
+        older.internal_date = "100".into();
+        let mut arrival = test_message();
+        arrival.id = "arrival".into();
+        arrival.internal_date = "200".into();
+        arrival.label_ids = vec!["INBOX".into(), "UNREAD".into()];
+
+        cache.replace_mailbox(account, "INBOX", &[older]).unwrap();
+        cache
+            .insert_inbox_messages(account, std::slice::from_ref(&arrival))
+            .unwrap();
+        cache
+            .mark_read(account, std::slice::from_ref(&arrival.id))
+            .unwrap();
+        cache.insert_inbox_messages(account, &[arrival]).unwrap();
+
+        let messages = cache.messages(account, "INBOX").unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, "arrival");
+        assert_eq!(messages[0].label_ids, ["INBOX"]);
+        assert_eq!(messages[1].id, "older");
+    }
 
     #[test]
     fn contacts_are_deduplicated_persisted_and_scoped_to_accounts() {
