@@ -250,11 +250,16 @@ def plain_text(part):
         return part.get_payload(decode=True).decode("utf-8", "replace")
 
 
+def is_calendar(part):
+    return (part.get_content_type() in {"text/calendar", "application/ics", "application/icalendar"}
+            or (part.get_filename() or "").lower().endswith(".ics"))
+
+
 def is_attachment(part):
     disposition = part.get_content_disposition()
     body_type = part.get_content_type() in ("text/plain", "text/html") or part.get_content_maintype() == "multipart"
     return bool(
-        part.get_filename()
+        part.get_filename() or is_calendar(part)
         # A Content-ID can identify the HTML body or a multipart container,
         # not just an embedded file (for example in marketing emails).
         or (part.get("Content-ID") and not body_type)
@@ -276,7 +281,7 @@ def payload(part, path="", inline_attachments=False):
         # BODY.PEEK[] already downloaded these bytes. Keep CID images with the
         # body so opening a cached message does not fetch the whole email again.
         embedded_image = part.get_content_maintype() == "image" and bool(part.get("Content-ID"))
-        if is_attachment(part) and not inline_attachments and not embedded_image:
+        if is_attachment(part) and not inline_attachments and not embedded_image and not is_calendar(part):
             body["attachmentId"] = path
         else:
             content = part.get_payload(decode=True) or (part.as_bytes() if part.is_multipart() else b"")

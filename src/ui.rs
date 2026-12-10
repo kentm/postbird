@@ -37,7 +37,7 @@ struct Widgets {
     sidebar_toast: adw::ToastOverlay,
     activity: gtk::StringList,
     accounts: gtk::StringList,
-    sending_aliases: Rc<RefCell<HashMap<String, Vec<String>>>>,
+    sending_accounts: Rc<RefCell<HashMap<String, Account>>>,
     account_picker: gtk::DropDown,
     messages: gtk::ListBox,
     sidebar_navigation: gtk::Box,
@@ -257,7 +257,7 @@ pub fn build(app: &adw::Application) {
         sidebar_toast,
         activity: gtk::StringList::new(&[]),
         accounts,
-        sending_aliases: Rc::new(RefCell::new(HashMap::new())),
+        sending_accounts: Rc::new(RefCell::new(HashMap::new())),
         account_picker,
         messages,
         sidebar_navigation,
@@ -1413,6 +1413,7 @@ fn message_list_panel(widgets: &Widgets, state: &Rc<RefCell<State>>) -> gtk::Wid
     panel.append(
         &gtk::ScrolledWindow::builder()
             .vexpand(true)
+            .overlay_scrolling(false)
             .child(&widgets.messages)
             .build(),
     );
@@ -1987,10 +1988,11 @@ fn refresh_settings_accounts(
             .valign(Align::Center)
             .build();
         let name_parent = settings.downgrade();
+        let name_widgets = widgets.clone();
         let name_email = account.email.clone();
         name.connect_clicked(move |_| {
             if let Some(parent) = name_parent.upgrade() {
-                present_sender_name_settings(&parent, &name_email);
+                present_sender_name_settings(&name_widgets, &parent, &name_email);
             }
         });
         row.add_suffix(&name);
@@ -2046,7 +2048,7 @@ fn refresh_settings_accounts(
     }
 }
 
-fn present_sender_name_settings(parent: &adw::PreferencesDialog, email: &str) {
+fn present_sender_name_settings(widgets: &Widgets, parent: &adw::PreferencesDialog, email: &str) {
     let account = match AccountStore::open().and_then(|store| store.account(email)) {
         Ok(account) => account,
         Err(error) => return show_settings_error(parent, error),
@@ -2060,7 +2062,7 @@ fn present_sender_name_settings(parent: &adw::PreferencesDialog, email: &str) {
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder()
         .title(&account.email)
-        .description("The name recipients see beside your email address. Applies to this account and its aliases. Leave blank to send only your email address.")
+        .description("The name recipients see for this address and any alias without its own From name. Leave blank to use just the email address.")
         .build();
     let entry = adw::EntryRow::builder()
         .title("From name")
@@ -2076,6 +2078,7 @@ fn present_sender_name_settings(parent: &adw::PreferencesDialog, email: &str) {
     page.add(&group);
     dialog.add(&page);
     let weak_dialog = dialog.downgrade();
+    let accounts = widgets.sending_accounts.clone();
     save.connect_clicked(move |_| {
         let Some(dialog) = weak_dialog.upgrade() else {
             return;
@@ -2083,7 +2086,8 @@ fn present_sender_name_settings(parent: &adw::PreferencesDialog, email: &str) {
         match AccountStore::open()
             .and_then(|store| store.set_sender_name(&account.email, &entry.text()))
         {
-            Ok(()) => {
+            Ok(saved) => {
+                accounts.borrow_mut().insert(saved.email.clone(), saved);
                 dialog.close();
             }
             Err(error) => show_settings_error(&dialog, error),
@@ -2101,12 +2105,12 @@ fn present_alias_settings(widgets: &Widgets, parent: &adw::PreferencesDialog, em
         .title("Sending aliases")
         .search_enabled(false)
         .content_width(500)
-        .content_height(400)
+        .content_height(520)
         .build();
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::builder()
         .title(&account.email)
-        .description("Enter one alias per line. Remove a line to remove an alias. These addresses must already be enabled in this account’s Gmail Send mail as settings.")
+        .description("Use an address enabled in Gmail’s Send mail as settings. Leave its From name blank to use the account’s name.")
         .build();
     let save = gtk::Button::builder()
         .label("Save")
@@ -2114,47 +2118,89 @@ fn present_alias_settings(widgets: &Widgets, parent: &adw::PreferencesDialog, em
         .css_classes(["suggested-action"])
         .build();
     group.set_header_suffix(Some(&save));
-    let editor = gtk::TextView::builder()
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(12)
-        .bottom_margin(12)
-        .left_margin(12)
-        .right_margin(12)
-        .css_classes(["card"])
-        .build();
-    editor.update_property(&[gtk::accessible::Property::Label(
-        "Sending aliases, one email address per line",
-    )]);
-    editor.buffer().set_text(&account.aliases.join("\n"));
-    group.add(
-        &gtk::ScrolledWindow::builder()
-            .min_content_height(160)
-            .child(&editor)
-            .build(),
-    );
+    let list = gtk::Box::new(Orientation::Vertical, 8);
+    let editors = Rc::new(RefCell::new(Vec::new()));
+    let add_row = {
+        let list = list.clone();
+        let editors = editors.clone();
+        move |alias: &str, name: &str| {
+            let fields = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .css_classes(["boxed-list"])
+                .build();
+            let address = adw::EntryRow::builder()
+                .title("Email address")
+                .input_purpose(gtk::InputPurpose::Email)
+                .text(alias)
+                .build();
+            let from_name = adw::EntryRow::builder()
+                .title("From name")
+                .text(name)
+                .build();
+            let remove = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text("Remove alias")
+                .css_classes(["flat"])
+                .valign(Align::Center)
+                .build();
+            remove.connect_clicked(glib::clone!(
+                #[weak]
+                list,
+                #[weak]
+                fields,
+                #[weak]
+                editors,
+                #[weak]
+                address,
+                move |_| {
+                    editors.borrow_mut().retain(|(entry, _)| entry != &address);
+                    list.remove(&fields);
+                }
+            ));
+            address.add_suffix(&remove);
+            fields.append(&address);
+            fields.append(&from_name);
+            list.append(&fields);
+            editors.borrow_mut().push((address.clone(), from_name));
+            address
+        }
+    };
+    for alias in &account.aliases {
+        let name = account.alias_names.get(&alias.to_ascii_lowercase());
+        add_row(alias, name.map_or("", String::as_str));
+    }
+    if account.aliases.is_empty() {
+        add_row("", "");
+    }
+    let add = gtk::Button::with_label("Add alias");
+    add.connect_clicked(move |_| {
+        add_row("", "").grab_focus();
+    });
+    group.add(&list);
+    group.add(&add);
     group.add(&gtk::LinkButton::with_label(
         "https://support.google.com/mail/answer/22370",
         "Gmail alias setup instructions",
     ));
     page.add(&group);
     dialog.add(&page);
-    let aliases = widgets.sending_aliases.clone();
+    let accounts = widgets.sending_accounts.clone();
     let weak_dialog = dialog.downgrade();
     save.connect_clicked(move |_| {
         let Some(dialog) = weak_dialog.upgrade() else {
             return;
         };
-        let buffer = editor.buffer();
-        let addresses = buffer
-            .text(&buffer.start_iter(), &buffer.end_iter(), true)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
+        let entries = editors
+            .borrow()
+            .iter()
+            .map(|(address, name)| (address.text(), name.text()))
             .collect::<Vec<_>>();
-        match AccountStore::open().and_then(|store| store.set_aliases(&account.email, &addresses)) {
+        let aliases = entries
+            .iter()
+            .map(|(address, name)| (address.as_str(), name.as_str()));
+        match AccountStore::open().and_then(|store| store.set_aliases(&account.email, aliases)) {
             Ok(saved) => {
-                aliases.borrow_mut().insert(account.email.clone(), saved);
+                accounts.borrow_mut().insert(saved.email.clone(), saved);
                 dialog.close();
             }
             Err(error) => show_settings_error(&dialog, error),
@@ -2228,6 +2274,7 @@ async fn add_app_password_account(
         let store = AccountStore::open()?;
         let account = Account {
             aliases: Vec::new(),
+            alias_names: Default::default(),
             sender_name: String::new(),
             display_name: email.clone(),
             email,
@@ -2299,6 +2346,7 @@ async fn add_goa_account(
         ImapClient::probe_goa(&selected.email, &selected.id)?;
         let account = Account {
             aliases: Vec::new(),
+            alias_names: Default::default(),
             sender_name: String::new(),
             display_name: format!("{} (GOA)", selected.email),
             email: selected.email,
@@ -3012,10 +3060,10 @@ fn connect_reply_button(
             return;
         };
         let aliases = widgets
-            .sending_aliases
+            .sending_accounts
             .borrow()
             .get(&email)
-            .cloned()
+            .map(|account| account.aliases.clone())
             .unwrap_or_default();
         let reply = reply_message(&original, &email, &aliases, reply_all);
         present_response(&widgets, email, original, reply, true, button);
@@ -3505,7 +3553,12 @@ fn present_compose(
     present_compose_with_title(widgets, account_email, initial, replying_to, editing, None);
 }
 
-fn compose_sender_picker(email: &str, aliases: &[String], initial: Option<&str>) -> gtk::DropDown {
+fn compose_sender_picker(
+    email: &str,
+    account: Option<&Account>,
+    initial: Option<&str>,
+) -> gtk::DropDown {
+    let aliases = account.map_or(&[][..], |account| account.aliases.as_slice());
     let mut choices = vec![email.to_owned()];
     for alias in aliases.iter().map(String::as_str).chain(initial) {
         if !choices.iter().any(|item| item.eq_ignore_ascii_case(alias)) {
@@ -3526,6 +3579,21 @@ fn compose_sender_picker(email: &str, aliases: &[String], initial: Option<&str>)
         .hexpand(true)
         .tooltip_text(format!("Sending through {email}"))
         .build();
+    if let Some(account) = account.cloned() {
+        // The model retains bare addresses for delivery and draft restoration.
+        picker.set_expression(Some(&gtk::ClosureExpression::new::<String>(
+            gtk::Expression::NONE,
+            glib::closure_local!(move |item: gtk::StringObject| -> String {
+                let address = item.string();
+                let name = account.sender_name_for(&address);
+                if name.is_empty() {
+                    address.to_string()
+                } else {
+                    format!("{name} <{address}>")
+                }
+            }),
+        )));
+    }
     picker.update_property(&[gtk::accessible::Property::Label("From")]);
     picker
 }
@@ -3590,15 +3658,9 @@ fn present_compose_with_title(
     let from_row = gtk::Box::new(Orientation::Horizontal, 8);
     let from_label = gtk::Label::new(Some("From"));
     from_label.set_margin_start(8);
-    let aliases = widgets
-        .sending_aliases
-        .borrow()
-        .get(&account_email)
-        .cloned()
-        .unwrap_or_default();
     let from = compose_sender_picker(
         &account_email,
-        &aliases,
+        widgets.sending_accounts.borrow().get(&account_email),
         initial.as_ref().and_then(|message| message.from.as_deref()),
     );
     from_row.append(&from_label);
@@ -3953,9 +4015,9 @@ fn load_accounts(widgets: &Widgets, state: &Rc<RefCell<State>>) {
     };
     state.borrow_mut().loading_accounts = true;
     widgets.accounts.splice(0, widgets.accounts.n_items(), &[]);
-    *widgets.sending_aliases.borrow_mut() = accounts
+    *widgets.sending_accounts.borrow_mut() = accounts
         .iter()
-        .map(|account| (account.email.clone(), account.aliases.clone()))
+        .map(|account| (account.email.clone(), account.clone()))
         .collect();
     {
         let mut state = state.borrow_mut();
@@ -4965,6 +5027,7 @@ fn conversation_list_row(
     gtk::ListBoxRow::builder()
         .activatable(true)
         .selectable(true)
+        .css_classes(["postbird-conversation-row"])
         .child(&conversation_row_content(
             message, count, starred, has_draft, unread,
         ))
@@ -4979,33 +5042,33 @@ fn conversation_row_content(
     unread: bool,
 ) -> gtk::Box {
     let sender = gtk::Label::builder()
-        .label(if count > 1 {
-            format!("{}  {count}", sender_name(message.header("From")))
-        } else {
-            sender_name(message.header("From"))
-        })
-        .halign(Align::Start)
-        .hexpand(true)
+        .label(sender_name(message.header("From")))
+        .tooltip_text(message.header("From"))
+        .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["postbird-row-sender"])
         .build();
-    if unread {
-        sender.add_css_class("heading");
+    let identity = gtk::Box::new(Orientation::Horizontal, 5);
+    identity.set_hexpand(true);
+    identity.append(&sender);
+    if count > 1 {
+        let count_label = gtk::Label::builder()
+            .label(count.to_string())
+            .tooltip_text(format!("{count} messages in this conversation"))
+            .css_classes(["dim-label", "postbird-row-meta"])
+            .build();
+        identity.append(&count_label);
     }
+    let (short_date, full_date) = message_dates(message);
     let date = gtk::Label::builder()
-        .label(relative_message_date(message))
+        .label(short_date)
+        .tooltip_text(full_date)
         .halign(Align::End)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["dim-label", "postbird-row-meta"])
         .build();
     let heading = gtk::Box::new(Orientation::Horizontal, 8);
-    if unread {
-        heading.append(
-            &gtk::Label::builder()
-                .label("●")
-                .css_classes(["postbird-unread-dot"])
-                .build(),
-        );
-    }
-    heading.append(&sender);
+    heading.add_css_class("postbird-row-heading");
+    heading.append(&identity);
     if has_draft {
         heading.append(&draft_indicator());
     }
@@ -5016,26 +5079,37 @@ fn conversation_row_content(
 
     let subject = gtk::Label::builder()
         .label(message.header("Subject"))
-        .halign(Align::Start)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["postbird-row-subject"])
         .build();
     let preview = gtk::Label::builder()
         .label(message.preview())
-        .halign(Align::Start)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["caption", "dim-label"])
+        .css_classes(["dim-label", "postbird-row-preview"])
         .build();
-    let content = gtk::Box::new(Orientation::Vertical, 2);
-    content.set_margin_top(4);
-    content.set_margin_bottom(4);
-    content.set_margin_start(6);
-    content.set_margin_end(6);
-    content.append(&heading);
+    let dot = gtk::Box::builder()
+        .halign(Align::Start)
+        .valign(Align::Center)
+        .accessible_role(if unread {
+            gtk::AccessibleRole::Img
+        } else {
+            gtk::AccessibleRole::Presentation
+        })
+        .css_classes(["postbird-unread-dot"])
+        .build();
+    if unread {
+        dot.update_property(&[gtk::accessible::Property::Label("Unread")]);
+    }
+    let header = gtk::Overlay::new();
+    header.set_child(Some(&heading));
+    header.add_overlay(&dot);
+    let content = gtk::Box::new(Orientation::Vertical, 3);
+    content.append(&header);
     content.append(&subject);
     content.append(&preview);
+    content.append(&gtk::Separator::new(Orientation::Horizontal));
     content
 }
 
@@ -5053,7 +5127,7 @@ fn sender_name(from: &str) -> String {
     }
 }
 
-fn relative_message_date(message: &Message) -> String {
+fn message_dates(message: &Message) -> (String, String) {
     let parsed = chrono::DateTime::parse_from_rfc2822(message.header("Date"))
         .ok()
         .map(|date| date.with_timezone(&Local))
@@ -5066,19 +5140,23 @@ fn relative_message_date(message: &Message) -> String {
                 .map(|date| date.with_timezone(&Local))
         });
     let Some(date) = parsed else {
-        return String::new();
+        return Default::default();
     };
     let today = Local::now().date_naive();
     let message_date = date.date_naive();
+    let time = date.format("%-I:%M %P");
     if message_date == today {
-        format!("Today at {}", date.format("%-I:%M %P"))
-    } else if message_date == today - chrono::Duration::days(1) {
-        format!("Yesterday at {}", date.format("%-I:%M %P"))
-    } else if date.year() == today.year() {
-        date.format("%-d %b at %-I:%M %P").to_string()
-    } else {
-        date.format("%-d %b %Y at %-I:%M %P").to_string()
+        return (time.to_string(), format!("Today at {time}"));
     }
+    let day = if message_date == today - chrono::Duration::days(1) {
+        "Yesterday".to_owned()
+    } else if date.year() == today.year() {
+        date.format("%-d %b").to_string()
+    } else {
+        date.format("%-d %b %Y").to_string()
+    };
+    let full_date = format!("{day} at {time}");
+    (day, full_date)
 }
 
 fn message_visible_in_mailbox(message: &Message, mailbox: &str) -> bool {
@@ -5131,24 +5209,79 @@ fn message_header_lines(message: &Message) -> Vec<String> {
     lines
 }
 
-fn message_header_details(message: &Message) -> Option<gtk::Label> {
+fn recipient_summary(message: &Message) -> String {
+    let groups = ["To", "Cc", "Bcc"]
+        .into_iter()
+        .filter_map(|field| {
+            let raw = message.header(field).trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let names = match raw.parse::<Mailboxes>() {
+                Ok(mailboxes) => {
+                    let people: Vec<_> = mailboxes
+                        .into_iter()
+                        .map(|person| person.name.unwrap_or_else(|| person.email.to_string()))
+                        .collect();
+                    let mut names = people
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if people.len() > 3 {
+                        names.push_str(&format!(" +{}", people.len() - 3));
+                    }
+                    names
+                }
+                Err(_) => raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            };
+            Some(format!("{field}: {names}"))
+        })
+        .collect::<Vec<_>>();
+    if groups.is_empty() {
+        "Message details".to_owned()
+    } else {
+        groups.join("   ·   ")
+    }
+}
+
+fn message_header_details(message: &Message) -> Option<gtk::Expander> {
     let lines = message_header_lines(message);
     if lines.is_empty() {
         return None;
     }
-    Some(
-        gtk::Label::builder()
-            .label(lines.join("\n"))
-            .halign(Align::Start)
-            .xalign(0.0)
-            .wrap(true)
-            .selectable(true)
-            .css_classes(["caption", "dim-label"])
-            .build(),
-    )
+    let addresses = gtk::Label::builder()
+        .label(lines.join("\n"))
+        .halign(Align::Start)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let summary = gtk::Label::builder()
+        .label(recipient_summary(message))
+        .xalign(0.0)
+        .hexpand(true)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let details = gtk::Expander::builder()
+        .label_widget(&summary)
+        .child(&addresses)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    details.set_tooltip_text(Some("Message addresses"));
+    Some(details)
 }
 
 fn attachment_filename(part: &Payload) -> String {
+    if part.filename.is_empty() && part.is_calendar() {
+        return "invite.ics".to_owned();
+    }
     let name = part
         .filename
         .rsplit(['/', '\\'])
@@ -5503,10 +5636,10 @@ fn message_reply_actions(widgets: &Widgets, email: &str, message: &Message) -> g
         button.connect_clicked(move |button| {
             if let Some(reply_all) = reply_all {
                 let aliases = widgets
-                    .sending_aliases
+                    .sending_accounts
                     .borrow()
                     .get(&email)
-                    .cloned()
+                    .map(|account| account.aliases.clone())
                     .unwrap_or_default();
                 let reply = reply_message(&original, &email, &aliases, reply_all);
                 present_response(
@@ -5585,8 +5718,9 @@ fn display_conversation(
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
+        let (_, full_date) = message_dates(message);
         let date = gtk::Label::builder()
-            .label(relative_message_date(message))
+            .label(full_date)
             .halign(Align::End)
             .css_classes(["dim-label", "caption"])
             .build();
@@ -5639,28 +5773,46 @@ fn display_conversation(
         header_details.set_valign(Align::Center);
         header_details.append(&heading_line);
         header_details.append(&preview);
-        let full_headers = message_header_details(message);
-        if let Some(full_headers) = &full_headers {
-            full_headers.set_visible(is_latest);
-            header_details.append(full_headers);
-        }
         heading_row.append(&header_details);
         let body = gtk::Box::new(Orientation::Vertical, 6);
         body.set_hexpand(true);
         let expanded_content = gtk::Box::new(Orientation::Vertical, 6);
+        if let Some(headers) = message_header_details(message) {
+            expanded_content.append(&headers);
+        }
         expanded_content.append(&body);
+        if let Some(email) = account_email.as_ref() {
+            for part in message
+                .attachments()
+                .into_iter()
+                .filter(|part| part.is_calendar())
+            {
+                let button = gtk::Button::builder()
+                    .label(format!("Save {}", attachment_filename(part)))
+                    .halign(Align::Start)
+                    .margin_start(12)
+                    .css_classes(["flat"])
+                    .build();
+                let (widgets, email, id, part) = (
+                    widgets.clone(),
+                    email.clone(),
+                    message.id.clone(),
+                    part.clone(),
+                );
+                button.connect_clicked(move |button| {
+                    save_attachment(&widgets, &email, &id, &part, button)
+                });
+                expanded_content.append(&button);
+            }
+        }
         let expander = gtk::Expander::builder()
             .label_widget(&heading_row)
             .child(&expanded_content)
             .expanded(is_latest)
             .build();
         let preview_for_expander = preview.clone();
-        let headers_for_expander = full_headers.clone();
         expander.connect_expanded_notify(move |expander| {
             preview_for_expander.set_visible(!expander.is_expanded());
-            if let Some(headers) = &headers_for_expander {
-                headers.set_visible(expander.is_expanded());
-            }
         });
         preview.set_visible(!is_latest);
         connect_message_body(
@@ -5751,8 +5903,12 @@ fn populate_message_body(
     account_email: Option<&str>,
     load_remote_images: bool,
 ) {
+    let has_calendar = crate::invitation::append_previews(body, message, account_email);
     if !needs_html_renderer(message) {
-        append_text_body(body, &message.body_text());
+        let text = message.body_text();
+        if !has_calendar || !text.trim().is_empty() {
+            append_text_body(body, &text);
+        }
         return;
     }
     let view = new_message_webview();
@@ -5803,6 +5959,13 @@ fn populate_message_body(
     let manager = view
         .user_content_manager()
         .expect("WebView content manager");
+    manager.add_style_sheet(&webkit6::UserStyleSheet::new(
+        ":root, body { color-scheme: only light !important; }",
+        webkit6::UserContentInjectedFrames::TopFrame,
+        webkit6::UserStyleLevel::User,
+        &[],
+        &[],
+    ));
     let weak_view = view.downgrade();
     let weak_body = body.downgrade();
     let weak_outer = outer_scroll.downgrade();
@@ -5829,12 +5992,7 @@ fn populate_message_body(
     // App-owned isolated-world script; email scripts remain disabled. The DOM
     // can be ready long before a remote image finishes or the polling timer runs.
     manager.add_script(&webkit6::UserScript::for_world(
-        "(() => {
-            const notify = () => window.webkit.messageHandlers.postbirdLayout.postMessage(null);
-            notify();
-            window.addEventListener('load', notify, true);
-            document.fonts.ready.then(notify);
-        })();",
+        include_str!("reader_document.js"),
         webkit6::UserContentInjectedFrames::TopFrame,
         webkit6::UserScriptInjectionTime::End,
         "postbird-sizing",
@@ -6513,6 +6671,21 @@ mod tests {
     }
 
     #[test]
+    fn recipient_summary_counts_mailboxes_without_splitting_quoted_names() {
+        let message: Message = serde_json::from_value(json!({
+            "id":"one","payload":{"headers":[
+                {"name":"To","value":"\"Rivera, Jules\" <j@example.org>, Sam <s@example.org>, a@example.org, b@example.org"},
+                {"name":"Cc","value":"c@example.org"}
+            ]}
+        })).unwrap();
+        assert_eq!(
+            recipient_summary(&message),
+            "To: Rivera, Jules, Sam, a@example.org +1   ·   Cc: c@example.org"
+        );
+        assert!(message_header_lines(&message)[0].contains("b@example.org"));
+    }
+
+    #[test]
     fn reopened_send_keeps_its_original_compose_title() {
         assert_eq!(
             compose_dialog_title(false, false, false, None),
@@ -6837,6 +7010,7 @@ mod tests {
     #[ignore = "requires a graphical session; uses only synthetic messages"]
     fn conversation_switch_frames_do_not_flash_black() {
         adw::init().unwrap();
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         install_visual_style();
         let window = adw::ApplicationWindow::builder()
             .default_width(700)
@@ -6855,6 +7029,14 @@ mod tests {
         let context = glib::MainContext::default();
         let state = Rc::new(RefCell::new(State::default()));
         let mut captured = 0;
+        let html = r#"<style>
+            @media (prefers-color-scheme: light) and (min-width: 250px) {
+                article { background: #e6f0fa; color: black; }
+            }
+            @media (prefers-color-scheme: dark) {
+                article { background: #101010; color: white; }
+            }
+            </style><article style="height:450px">Synthetic message</article>"#;
         for newest_first in [false, true, false, true] {
             widgets.preferences.borrow_mut().newest_messages_first = newest_first;
             let messages = (0..6).map(|index| {
@@ -6862,9 +7044,7 @@ mod tests {
                     "id": index.to_string(), "threadId": "frames",
                     "payload": {"mimeType": "text/html",
                         "headers": [{"name": "From", "value": "Reader test <test@example.com>"}],
-                        "body": {"data": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
-                            "<div style='height:450px;background:#e6f0fa;color:black'>Synthetic message</div>"
-                        )}}
+                        "body": {"data": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(html)}}
                 })).unwrap()
             }).collect::<Vec<Message>>();
             display_conversation(&widgets, &state, &messages, false);
@@ -6924,7 +7104,7 @@ mod tests {
             }
             assert!(
                 painted_html,
-                "the actual HTML must appear, not just its placeholder"
+                "the sender's light HTML variant must appear on the dark desktop"
             );
         }
         assert!(captured >= 12, "must sample initial and settled frames");
@@ -7350,17 +7530,27 @@ mod tests {
                     .unwrap();
             }
         }
-        let picker = compose_sender_picker("kent@otron.net", &["kent@otron.com".into()], None);
+        let account: Account = serde_json::from_value(json!({
+            "email": "kent@otron.net", "display_name": "Kent", "kind": "gnome_online_accounts",
+            "sender_name": "Kent", "aliases": ["kent@otron.com"],
+            "alias_names": {"kent@otron.com": "Support Team"}
+        }))
+        .unwrap();
+        let picker = compose_sender_picker(&account.email, Some(&account), None);
         assert_eq!(compose_sender(&picker).as_deref(), Some("kent@otron.net"));
         picker.set_selected(1);
         assert_eq!(compose_sender(&picker).as_deref(), Some("kent@otron.com"));
-        let restored = compose_sender_picker(
-            "kent@otron.net",
-            &["kent@otron.com".into()],
-            Some("kent@otron.com"),
+        assert_eq!(
+            picker
+                .expression()
+                .unwrap()
+                .evaluate_as::<String, _>(picker.selected_item().as_ref()),
+            Some("Support Team <kent@otron.com>".to_owned())
         );
+        let restored =
+            compose_sender_picker("kent@otron.net", Some(&account), Some("kent@otron.com"));
         assert_eq!(compose_sender(&restored).as_deref(), Some("kent@otron.com"));
-        let removed = compose_sender_picker("kent@otron.net", &[], Some("kent@otron.com"));
+        let removed = compose_sender_picker("kent@otron.net", None, Some("kent@otron.com"));
         assert_eq!(
             compose_sender(&removed).as_deref(),
             Some("kent@otron.com"),
@@ -7983,7 +8173,7 @@ mod tests {
             sidebar_toast: adw::ToastOverlay::new(),
             activity: gtk::StringList::new(&[]),
             accounts: gtk::StringList::new(&[]),
-            sending_aliases: Rc::new(RefCell::new(HashMap::new())),
+            sending_accounts: Rc::new(RefCell::new(HashMap::new())),
             account_picker: gtk::DropDown::from_strings(&[]),
             messages: gtk::ListBox::new(),
             sidebar_navigation: gtk::Box::new(Orientation::Vertical, 0),
@@ -8155,16 +8345,17 @@ mod tests {
         );
 
         let today = message("today", "one", Local::now().timestamp_millis());
-        assert!(
-            relative_message_date(&today).ends_with("am")
-                || relative_message_date(&today).ends_with("pm")
-        );
+        let (time, full) = message_dates(&today);
+        assert!(time.ends_with("am") || time.ends_with("pm"));
+        assert_eq!(full, format!("Today at {time}"));
         let yesterday = message(
             "yesterday",
             "two",
             (Local::now() - chrono::Duration::days(1)).timestamp_millis(),
         );
-        assert!(relative_message_date(&yesterday).starts_with("Yesterday at "));
+        let (day, full) = message_dates(&yesterday);
+        assert_eq!(day, "Yesterday");
+        assert!(full.starts_with("Yesterday at "));
     }
 
     #[test]

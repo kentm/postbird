@@ -480,7 +480,7 @@ impl ImapClient {
         let mut message = message.clone();
         message.from = Some(sender.clone());
         Ok(
-            json!({"raw": encode_message(&self.email, &message, &account.sender_name)?, "sender": sender}),
+            json!({"raw": encode_message(&self.email, &message, account.sender_name_for(&sender))?, "sender": sender}),
         )
     }
 
@@ -528,6 +528,7 @@ mod tests {
                 kind: AccountKind::GnomeOnlineAccounts,
                 goa_id: Some("goa-1".into()),
                 aliases: vec!["alias@example.com".into()],
+                alias_names: Default::default(),
             })
             .unwrap();
         let client = ImapClient {
@@ -593,7 +594,29 @@ print(json.dumps({
         // Recipientless drafts use the same name and preserve the selected alias.
         message.to.clear();
         check(&message, "Zoë, \"Support\" <Team>", "alias@example.com");
+        let named = "Abode Bug Bounty Program";
+        store
+            .set_aliases(
+                &client.email,
+                [
+                    ("alias@example.com", named),
+                    ("other@example.com", "Other Team"),
+                ],
+            )
+            .unwrap();
+        check(&message, named, "alias@example.com");
+        message.from = Some("other@example.com".into());
+        check(&message, "Other Team", "other@example.com");
+        message.from = None;
+        check(&message, "Zoë, \"Support\" <Team>", "person@example.com");
+        message.from = Some("ALIAS@example.com".into());
+        message.in_reply_to = Some("<original@example.com>".into());
+        message.to = "reporter@example.com".into();
         store.set_sender_name(&client.email, "").unwrap();
+        check(&message, named, "alias@example.com");
+        store
+            .set_aliases(&client.email, [("alias@example.com", "")])
+            .unwrap();
         check(&message, "", "alias@example.com");
         message.from = Some("unconfigured@example.com".into());
         assert!(client.outgoing_fields(&message).is_err());

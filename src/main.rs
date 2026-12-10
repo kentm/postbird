@@ -3,6 +3,7 @@ mod cache;
 mod compose;
 mod contacts;
 mod gmail;
+mod invitation;
 mod mail;
 mod mailbox_sync;
 mod mailto;

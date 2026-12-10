@@ -330,6 +330,9 @@ impl Message {
 
     pub fn needs_body_refresh(&self) -> bool {
         fn deferred_body(part: &Payload) -> bool {
+            if part.is_calendar() {
+                return part.body.data.is_none() && part.body.attachment_id.is_some();
+            }
             if is_attachment(part) {
                 return false;
             }
@@ -557,8 +560,19 @@ fn is_body_part(payload: &Payload) -> bool {
     matches!(mime_type.as_str(), "text/plain" | "text/html") || mime_type.starts_with("multipart/")
 }
 
+impl Payload {
+    pub fn is_calendar(&self) -> bool {
+        let mime = self.mime_type.split(';').next().unwrap_or_default().trim();
+        ["text/calendar", "application/ics", "application/icalendar"]
+            .iter()
+            .any(|kind| mime.eq_ignore_ascii_case(kind))
+            || self.filename.to_ascii_lowercase().ends_with(".ics")
+    }
+}
+
 fn is_attachment(payload: &Payload) -> bool {
     !payload.filename.is_empty()
+        || payload.is_calendar()
         || is_inline_image(payload)
         || (!is_body_part(payload)
             && payload
@@ -629,6 +643,22 @@ pub fn decode_attachment_data(data: &str) -> Result<Vec<u8>, base64::DecodeError
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn calendar_alternatives_are_files_and_deferred_calendar_parts_refresh() {
+        let mut message: Message = serde_json::from_value(json!({
+            "id": "meeting", "payload": {"mimeType":"multipart/alternative","parts":[
+                {"mimeType":"text/plain","body":{"data":"SGVsbG8"}},
+                {"mimeType":"text/calendar","body":{"data":"SU5WSVRF"}},
+                {"mimeType":"application/octet-stream","filename":"MEETING.ICS","body":{"attachmentId":"2"}}
+            ]}
+        })).unwrap();
+        assert_eq!(message.body_text(), "Hello");
+        assert_eq!(message.attachments().len(), 2);
+        assert!(message.needs_body_refresh());
+        message.payload.parts[2].body.data = Some("SU5WSVRF".into());
+        assert!(!message.needs_body_refresh());
+    }
 
     #[test]
     fn previews_recover_from_truncated_html_using_readable_blocks() {

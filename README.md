@@ -84,6 +84,13 @@ operations use their local count adjustments without an immediate extra check.
 
 ## Reading conversations
 
+Meeting invitations display the details from their iCalendar attachment above
+the email body, including the meeting time, location, organizer, and guests.
+Postbird shows dated times in your local zone and preserves all-day dates.
+Open the guest list to see everyone, or use **Save invite.ics** (or the
+attachment’s filename) to save the original file. Each expanded email shows
+a one-line recipient summary. Open it to see the full message addresses.
+
 In **Settings → Reading**, enable **Newest Messages First** to read conversations
 from newest to oldest. The setting applies immediately and is remembered across
 restarts. The newest message stays expanded in either order.
@@ -105,16 +112,16 @@ each account, and are removed when that account is removed from Postbird.
 ## Sender names
 
 In **Settings → Accounts**, select **From name** beside an account, enter the
-name recipients should see, and save. The name applies to that account and its
-aliases for new messages, replies, forwards, and drafts when saved or sent.
-Each account can have its own name. Leave it blank to send only the email address.
+name recipients should see, and save. Aliases inherit this name unless you set
+their own. Leave the account name blank to use just the address by default.
 
 ## Sending aliases
 
-In **Settings → Accounts**, select **Aliases** beside an account. Enter one
-email address per line and save. Choose the address in the compose dialog's
-**From** dropdown; drafts retain that selection. Sending uses the original
-account's sign-in credentials.
+In **Settings → Accounts**, select **Aliases** beside an account. Enter the email
+address and optional **From name** for each alias, then save. The compose
+dialog’s **From** dropdown shows the name and address. Drafts retain the selected
+address. Replies, forwards, and new messages use its name when sent. Postbird
+uses the original account’s sign-in credentials for delivery.
 
 Reply and Reply All automatically select the account address or configured alias
 that the original message was sent to, checking To before Cc. Delivery headers
@@ -124,7 +131,7 @@ is used. You can still change the From dropdown before sending.
 Enable each address in Gmail's **Send mail as** settings first; see
 [Google's alias setup instructions](https://support.google.com/mail/answer/22370).
 For example, add `kent@otron.com` as an alias of `kent@otron.net`, then select
-`kent@otron.com` when composing. Delete its line in Aliases to remove it.
+`kent@otron.com` when composing. Use the trash button beside an alias to remove it.
 
 ## Build and run
 
@@ -137,6 +144,8 @@ cargo run
 
 For the optional GOA connection, also install `gnome-online-accounts` and
 `python-gobject`.
+
+Calendar previews use `python-gobject` and `libical` (ICalGLib 4.0).
 
 Validate the project:
 

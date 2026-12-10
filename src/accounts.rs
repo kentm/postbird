@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -24,9 +25,17 @@ pub struct Account {
     pub goa_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub alias_names: BTreeMap<String, String>,
 }
 
 impl Account {
+    pub fn sender_name_for(&self, address: &str) -> &str {
+        self.alias_names
+            .get(&address.to_ascii_lowercase())
+            .map_or(&self.sender_name, String::as_str)
+    }
+
     pub fn sender_address(&self, requested: Option<&str>) -> Result<String> {
         let requested = requested.unwrap_or(&self.email).trim();
         std::iter::once(&self.email).chain(&self.aliases)
@@ -95,10 +104,11 @@ impl AccountStore {
         }
         if let Ok(existing) = self.account(&account.email) {
             account.aliases = existing.aliases;
+            account.alias_names = existing.alias_names;
             account.sender_name = existing.sender_name;
         }
         keyring::Entry::new(KEYRING_SERVICE, &account.email)?.set_password(password)?;
-        self.upsert_account(account)
+        self.upsert_account(&account)
     }
 
     pub fn save_goa_account(&self, mut account: Account) -> Result<()> {
@@ -114,12 +124,13 @@ impl AccountStore {
         }
         if let Ok(existing) = self.account(&account.email) {
             account.aliases = existing.aliases;
+            account.alias_names = existing.alias_names;
             account.sender_name = existing.sender_name;
         }
-        self.upsert_account(account)
+        self.upsert_account(&account)
     }
 
-    fn upsert_account(&self, account: Account) -> Result<()> {
+    fn upsert_account(&self, account: &Account) -> Result<()> {
         let mut accounts = self.accounts()?;
         if let Some(existing) = accounts.iter_mut().find(|item| item.email == account.email) {
             *existing = account.clone();
@@ -130,35 +141,59 @@ impl AccountStore {
         self.write_json("accounts.json", &accounts)
     }
 
-    pub fn set_sender_name(&self, email: &str, name: &str) -> Result<()> {
-        if name.chars().any(char::is_control) {
-            bail!("The From name cannot contain line breaks or control characters");
-        }
+    pub fn set_sender_name(&self, email: &str, name: &str) -> Result<Account> {
         let mut account = self.account(email)?;
-        account.sender_name = name.trim().to_owned();
-        self.upsert_account(account)
+        account.sender_name = validated_name(name)?.to_owned();
+        self.upsert_account(&account)?;
+        Ok(account)
     }
 
-    pub fn set_aliases(&self, email: &str, aliases: &[String]) -> Result<Vec<String>> {
+    pub fn set_aliases<'a>(
+        &self,
+        email: &str,
+        aliases: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Account> {
         let mut account = self.account(email)?;
         let mut normalized: Vec<String> = Vec::new();
-        for alias in aliases {
+        let mut names = BTreeMap::new();
+        for (alias, name) in aliases {
+            let name = validated_name(name)?;
             let alias = alias.trim();
+            if alias.is_empty() {
+                if name.is_empty() {
+                    continue;
+                }
+                bail!("Enter an email address for {name}");
+            }
             let address = alias
                 .parse::<lettre::Address>()
                 .with_context(|| format!("Enter a valid email address: {alias}"))?
                 .to_string();
-            if !address.eq_ignore_ascii_case(email)
-                && !normalized
-                    .iter()
-                    .any(|item| item.eq_ignore_ascii_case(&address))
+            if address.eq_ignore_ascii_case(email) {
+                if !name.is_empty() {
+                    bail!("Set the primary address’s name in Accounts → From name");
+                }
+                continue;
+            }
+            let key = address.to_ascii_lowercase();
+            if !name.is_empty()
+                && names
+                    .insert(key, name.to_owned())
+                    .is_some_and(|previous| previous != name)
+            {
+                bail!("Two different From names were entered for {address}");
+            }
+            if !normalized
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&address))
             {
                 normalized.push(address);
             }
         }
-        account.aliases = normalized.clone();
-        self.upsert_account(account)?;
-        Ok(normalized)
+        account.aliases = normalized;
+        account.alias_names = names;
+        self.upsert_account(&account)?;
+        Ok(account)
     }
 
     pub fn remove_account(&self, email: &str) -> Result<()> {
@@ -207,6 +242,13 @@ impl AccountStore {
     }
 }
 
+fn validated_name(name: &str) -> Result<&str> {
+    if name.chars().any(char::is_control) {
+        bail!("The From name cannot contain line breaks or control characters");
+    }
+    Ok(name.trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,6 +263,7 @@ mod tests {
                 "accounts.json",
                 &[Account {
                     aliases: Vec::new(),
+                    alias_names: Default::default(),
                     sender_name: String::new(),
                     email: "person@example.com".into(),
                     display_name: "Person".into(),
@@ -292,6 +335,7 @@ mod tests {
             kind: AccountKind::GnomeOnlineAccounts,
             goa_id: Some("goa-1".into()),
             aliases: Vec::new(),
+            alias_names: Default::default(),
             sender_name: String::new(),
         };
         store.save_goa_account(account.clone()).unwrap();
@@ -303,17 +347,18 @@ mod tests {
         let saved = store
             .set_aliases(
                 &account.email,
-                &[
-                    " kent@otron.com ".into(),
-                    "KENT@OTRON.COM".into(),
-                    "KENT@OTRON.NET".into(),
+                [
+                    (" kent@otron.com ", "  Support Team  "),
+                    ("KENT@OTRON.COM", ""),
+                    ("KENT@OTRON.NET", ""),
                 ],
             )
             .unwrap();
-        assert_eq!(saved, vec!["kent@otron.com"]);
+        assert_eq!(saved.aliases, ["kent@otron.com"]);
         let reopened = AccountStore::at(directory.clone()).unwrap();
         let saved_account = reopened.account(&account.email).unwrap();
-        assert_eq!(saved_account.aliases, saved);
+        assert_eq!(saved_account.aliases, saved.aliases);
+        assert_eq!(saved_account.sender_name_for("KENT@OTRON.COM"), "Support Team");
         assert_eq!(
             saved_account.sender_address(None).unwrap(),
             "kent@otron.net"
@@ -339,14 +384,37 @@ mod tests {
         ] {
             assert!(
                 store
-                    .set_aliases(&account.email, &["new@example.com".into(), invalid.into()])
+                    .set_aliases(&account.email, [("new@example.com", ""), (invalid, "")])
                     .is_err()
             );
-            assert_eq!(store.account(&account.email).unwrap().aliases, saved);
+            assert_eq!(
+                store.account(&account.email).unwrap().aliases,
+                saved.aliases
+            );
         }
         store.save_goa_account(account.clone()).unwrap();
-        assert_eq!(store.account(&account.email).unwrap().aliases, saved);
-        store.set_aliases(&account.email, &[]).unwrap();
+        assert_eq!(
+            store.account(&account.email).unwrap().alias_names,
+            saved.alias_names
+        );
+        for invalid in [
+            vec![("kent@otron.com", "Line\nBreak")],
+            vec![("kent@otron.com", "One"), ("KENT@OTRON.COM", "Two")],
+            vec![("", "Missing Address")],
+        ] {
+            assert!(store.set_aliases(&account.email, invalid).is_err());
+            assert_eq!(
+                store.account(&account.email).unwrap().alias_names,
+                saved.alias_names
+            );
+        }
+        assert!(
+            store
+                .set_aliases(&account.email, [])
+                .unwrap()
+                .alias_names
+                .is_empty()
+        );
         assert!(
             store
                 .account(&account.email)
@@ -369,6 +437,7 @@ mod tests {
             kind: AccountKind::GnomeOnlineAccounts,
             goa_id: Some("goa-1".into()),
             aliases: Vec::new(),
+            alias_names: Default::default(),
         };
         store.save_goa_account(account.clone()).unwrap();
         store
@@ -384,7 +453,7 @@ mod tests {
             .set_sender_name("other@example.com", "Other Name")
             .unwrap();
         store
-            .set_aliases(&account.email, &["alias@example.com".into()])
+            .set_aliases(&account.email, [("alias@example.com", "")])
             .unwrap();
         store.save_goa_account(account.clone()).unwrap();
         let reopened = AccountStore::at(directory.clone()).unwrap();
@@ -433,6 +502,7 @@ mod tests {
         store
             .save_goa_account(Account {
                 aliases: Vec::new(),
+                alias_names: Default::default(),
                 sender_name: String::new(),
                 email: "person@example.com".into(),
                 display_name: "person@example.com (GOA)".into(),

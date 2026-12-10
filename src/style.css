@@ -8,9 +8,13 @@
 }
 
 .postbird-header {
-  min-height: 48px;
+  min-height: 34px;
   background-color: var(--headerbar-bg-color);
   border-bottom: 1px solid alpha(var(--window-fg-color), .08);
+}
+.postbird-header > windowhandle > box {
+  padding-top: 0;
+  padding-bottom: 0;
 }
 .postbird-sidebar, .postbird-mailbox-split { background-color: var(--postbird-sidebar-surface); }
 .postbird-mailbox-split { font-size: .92em; }
@@ -58,6 +62,8 @@
 }
 .postbird-message-split, .postbird-list-panel { background-color: var(--window-bg-color); }
 .postbird-list-panel .navigation-sidebar { background: transparent; }
+.postbird-list-panel scrollbar.vertical.right > range > trough { margin-left: 2px; }
+.postbird-list-panel scrollbar.vertical.left > range > trough { margin-right: 2px; }
 .postbird-list-panel row {
   background: transparent;
   color: var(--window-fg-color);
@@ -65,14 +71,44 @@
 }
 .postbird-list-panel row:hover { background-color: var(--postbird-hover); }
 .postbird-list-panel row:selected { background-color: var(--postbird-selection); }
-.postbird-list-panel .postbird-unread-dot {
-  min-width: 11px;
-  color: var(--postbird-accent-text);
-  font-size: 11px;
+.postbird-list-panel row.postbird-conversation-row {
+  margin: 0 4px 2px;
+  padding: 9px 5px 0;
+  border-radius: 9px;
+  font-size: 13px;
 }
+.postbird-conversation-row .postbird-row-heading,
+.postbird-conversation-row .postbird-row-subject,
+.postbird-conversation-row .postbird-row-preview,
+.postbird-conversation-row separator {
+  margin-left: 14px;
+  margin-right: 14px;
+}
+.postbird-conversation-row .postbird-row-sender { font-weight: 600; }
+.postbird-conversation-row.accent .postbird-row-sender { font-weight: 700; }
+.postbird-conversation-row .postbird-row-meta { font-size: .90em; }
+.postbird-conversation-row .postbird-row-preview { font-size: .96em; }
+.postbird-conversation-row separator {
+  background-color: var(--postbird-divider);
+  margin-top: 5px;
+}
+.postbird-conversation-row:selected separator, .postbird-conversation-row:last-child separator { opacity: 0; }
+.postbird-list-panel .postbird-unread-dot {
+  min-width: .55em;
+  min-height: .55em;
+  border-radius: 50%;
+}
+.postbird-conversation-row.accent .postbird-unread-dot { background-color: var(--accent-color); }
 .postbird-list-panel row.accent .postbird-row-subject { font-weight: 700; }
 
 .postbird-reader, .postbird-conversation-body { background-color: var(--window-bg-color); }
+.postbird-reader {
+  --postbird-muted: #62626b;
+  --postbird-divider: #dedde1;
+  --postbird-hover: #f0eff1;
+  --postbird-selection: #dfebfa;
+  --postbird-accent-text: #234f85;
+}
 .postbird-reader .postbird-message-title { font-size: 18px; font-weight: 700; }
 .postbird-reader .postbird-part-trigger { min-width: 20px; min-height: 0; padding: 0; }
 .postbird-reader .postbird-part-trigger > button {
@@ -101,8 +137,17 @@ expander-widget.message-section > box > title > expander { margin-right: 6px; }
 .postbird-action-group button { min-width: 34px; min-height: 30px; }
 .postbird-actions { margin-bottom: 11px; }
 
-/* Compose fields and the WebKit editor sit on the same light paper surface. */
-.postbird-compose {
+.postbird-invitation {
+  margin: 4px 10px 6px;
+  padding: 14px 16px;
+  background: var(--view-bg-color);
+  border: 1px solid var(--postbird-divider);
+  border-left: 3px solid var(--accent-bg-color);
+  border-radius: 10px;
+}
+
+/* Keep native reading and writing controls on the same light surface as the email. */
+.postbird-reader, .postbird-compose {
   --window-bg-color: #fff;
   --window-fg-color: #242428;
   --view-bg-color: var(--window-bg-color);
