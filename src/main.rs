@@ -9,6 +9,7 @@ mod mailbox_sync;
 mod mailto;
 mod preferences;
 mod rich_editor;
+mod theme;
 mod ui;
 
 use adw::prelude::*;
@@ -21,8 +22,7 @@ fn main() -> adw::glib::ExitCode {
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     app.connect_startup(|app| {
-        app.style_manager()
-            .set_color_scheme(adw::ColorScheme::PreferDark);
+        theme::install(app);
         ui::install_visual_style();
     });
     app.connect_activate(|app| {

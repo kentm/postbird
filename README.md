@@ -167,6 +167,8 @@ to prepare the Lucide icons in GTK's symbolic PNG format at several sizes.
 
 On Omarchy, the installer adds the app icon to the Papercraft and Arcade sets.
 Both follow the active theme palette. The Original set uses the app’s own colors.
+The mailbox, sidebar, and highlights follow the Omarchy theme while Postbird is open.
+The message reader and composer use light surfaces.
 
 ## Mail links
 

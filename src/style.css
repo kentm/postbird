@@ -1,10 +1,10 @@
 :root {
-  --postbird-sidebar-surface: mix(var(--window-bg-color), var(--window-fg-color), .028);
+  --postbird-sidebar-surface: var(--omarchy-sidebar, mix(var(--window-bg-color), var(--window-fg-color), .028));
   --postbird-divider: alpha(var(--window-fg-color), .10);
   --postbird-muted: alpha(var(--window-fg-color), .70);
   --postbird-hover: alpha(var(--window-fg-color), .07);
-  --postbird-selection: alpha(var(--accent-bg-color), .24);
-  --postbird-accent-text: mix(var(--window-fg-color), var(--accent-bg-color), .28);
+  --postbird-selection: var(--omarchy-selection, alpha(var(--accent-bg-color), .24));
+  --postbird-accent-text: var(--omarchy-selection-fg, mix(var(--window-fg-color), var(--accent-bg-color), .28));
 }
 
 .postbird-header {
@@ -70,7 +70,11 @@
   border-radius: 7px;
 }
 .postbird-list-panel row:hover { background-color: var(--postbird-hover); }
-.postbird-list-panel row:selected { background-color: var(--postbird-selection); }
+.postbird-list-panel row:selected {
+  background-color: var(--postbird-selection);
+  color: var(--omarchy-selection-fg, var(--window-fg-color));
+}
+.postbird-list-panel row:selected .dim-label { color: alpha(currentColor, .78); }
 .postbird-list-panel row.postbird-conversation-row {
   margin: 0 4px 2px;
   padding: 9px 5px 0;
