@@ -165,6 +165,9 @@ This installs the release binary under `~/.local/bin` and registers Postbird in
 the desktop application menu. The installer uses `rsvg-convert` from `librsvg`
 to prepare the Lucide icons in GTK's symbolic PNG format at several sizes.
 
+On Omarchy, the installer adds the app icon to the Papercraft and Arcade sets.
+Both follow the active theme palette. The Original set uses the app’s own colors.
+
 ## Mail links
 
 Postbird registers as an available `mailto:` handler when installed. To select

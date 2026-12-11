@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 64 64">
+  <title>Postbird</title>
+  <desc>A folded envelope opens into the swept wing of a bird.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#62a0ea"/><stop offset="1" stop-color="#1c71d8"/>
+    <linearGradient id="blue" x2="0.8" y2="1">
+      <stop stop-color="#66b9ec" data-omarchy="icon_main_end"/>
+      <stop offset="1" stop-color="#387bbf" data-omarchy="icon_main"/>
     </linearGradient>
+    <path id="flap" d="M5.8 14.7Q7 13.5 9.4 13.5H29.6V35.8C27.5 35.8 26.2 34.8 24.6 33.3Z"/>
+    <path id="fold" d="M4.6 17.7L18.2 31.1 4.6 44.7Q4.2 44 4.2 42.7V19.6Q4.2 18.4 4.6 17.7Z"/>
+    <path id="pocket" d="M6 47.9L20.5 33.4 23.3 36.1Q26 38.8 29.6 39V49.1H9.4Q7.2 49.1 6 47.9Z"/>
+    <path id="bird" d="M32.1 49.1V44.6C36.1 41.7 39.2 38.1 40.6 34.5L45.3 31.9C45.1 28.5 43.4 25.3 41.8 23.4C43.2 21.8 43.8 19.3 45.6 17.5C49.4 13.6 54.6 15.7 56.8 19.1Q59.5 19.5 61.5 21.3C55.7 22.1 54.2 25.7 54.1 31.4C54 37.4 50.1 41.8 44.3 43.7C40.6 44.9 40.4 49.1 35.1 49.1Z"/>
+    <path id="wing" d="M32.1 13.5C35.4 18.3 38.7 19.8 41.9 22.1C44.6 24.1 46.3 27.1 46.7 30.5C45.1 32.6 42.5 33.5 40 32.8C35.6 31.7 32.1 27.2 32.1 21.6Z"/>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
-  <path d="M28 39h72a8 8 0 0 1 8 8v42a8 8 0 0 1-8 8H28a8 8 0 0 1-8-8V47a8 8 0 0 1 8-8Z" fill="#fff"/>
-  <path d="m24 45 40 31 40-31" fill="none" stroke="#1c71d8" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M84 27c8 1 15 6 18 13-9 1-16-1-22-7 0 7-4 12-11 15-2-9 3-18 15-21Z" fill="#f6d32d"/>
+  <g fill="#23384e" data-omarchy="icon_shadow" transform="translate(0 1.15)">
+    <use xlink:href="#flap"/><use xlink:href="#fold"/><use xlink:href="#pocket"/>
+    <use xlink:href="#bird"/><use xlink:href="#wing"/>
+  </g>
+  <g fill="url(#blue)">
+    <use xlink:href="#fold"/><use xlink:href="#pocket"/><use xlink:href="#bird"/>
+  </g>
+  <use xlink:href="#flap" fill="#d4eafa" data-omarchy="mix icon_paper foreground 48%"/>
+  <use xlink:href="#wing" fill="#93d4f1" data-omarchy="icon_main_end"/>
 </svg>
 
